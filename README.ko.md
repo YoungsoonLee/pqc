@@ -1,0 +1,118 @@
+# pqc — 양자내성암호(PQC) 전환 도우미
+
+[English](README.md) | **한국어**
+
+양자컴퓨터가 등장하면 RSA·ECC(ECDSA, ECDH, X25519 등)는 깨집니다. 특히 **지금 수집된 암호화 트래픽이 나중에 복호화되는 공격(HNDL, Harvest Now Decrypt Later)** 때문에 키교환은 지금 바꿔야 합니다.
+
+`pqc`는 이 전환을 **누구나 쉽게** 시작할 수 있도록 돕는 단일 실행파일 도구입니다.
+
+| 명령 | 하는 일 | 필요한 것 |
+|---|---|---|
+| `pqc scan` | 코드·설정·인증서에서 양자취약 암호를 찾고 조치 방법을 알려줌 | 명령어 한 줄 |
+| `pqc tls` | TLS 서버가 PQC 하이브리드 키교환을 쓰는지 점검 | 호스트 이름 |
+| `pqc proxy` | 기존 서버 앞에 두면 외부 통신이 PQC로 보호됨 (**코드 수정 없음**) | 인증서 |
+
+표준 라이브러리만 사용합니다 (Go 1.27의 `crypto/mlkem`, `crypto/mldsa`, `crypto/tls`). 암호 알고리즘을 직접 구현하지 않습니다.
+
+> 도구의 출력 메시지는 영어입니다.
+
+## 설치
+
+```sh
+go install github.com/YoungsoonLee/pqc/cmd/pqc@latest
+```
+
+## 1. 진단: `pqc scan`
+
+```sh
+pqc scan .                      # 현재 폴더 전체
+pqc scan ./backend ./infra      # 여러 경로
+pqc scan . --min-severity high  # HIGH만 보기
+pqc scan . --format json        # 다른 도구에서 쓰기
+```
+
+검사 대상:
+
+- **Go** (AST 분석, 정확함): `crypto/rsa`·`ecdsa`·`ecdh`·`ed25519`·`elliptic`·`dsa`, `x/crypto/curve25519`·`nacl/box`·`ssh`, OpenPGP,
+  `tls.Config`의 `CurvePreferences`/`MaxVersion` 설정, `go.mod`의 Go 버전(<1.24)과 `godebug tlsmlkem=0`
+- **Java/Kotlin, Python, Node.js, .NET, C/C++, Rust 등** (패턴 분석): JCA `KeyPairGenerator`/`Cipher`/`Signature`, `cryptography`/PyCryptodome, Node `crypto` 등
+- **설정**: nginx(`ssl_protocols`, `ssl_ecdh_curve`), OpenSSH(`KexAlgorithms`), Dockerfile·스크립트의 `openssl`/`ssh-keygen`, `GODEBUG=tlsmlkem=0`
+- **인증서·키**: PEM/DER 인증서, 개인키·공개키, OpenSSH 키, `authorized_keys`. 키 내용은 출력하지 않습니다.
+
+심각도 기준:
+
+| 심각도 | 의미 | 예 |
+|---|---|---|
+| **HIGH** | 지금 저장된 데이터가 미래에 복호화될 수 있음(HNDL), 또는 PQC가 꺼져 있음 | RSA 암호화, ECDH/X25519 키교환, TLS 1.2 고정, 2035년 이후 만료 인증서 |
+| **MEDIUM** | 양자컴퓨터 등장 이후 위조 가능. 전환 계획 필요 | RSA/ECDSA/Ed25519 서명, 인증서, 키 생성 |
+| **LOW** | 양자와 무관한 약한 알고리즘 | MD5, SHA-1 |
+| **OK** | 이미 양자내성 | ML-KEM, ML-DSA, X25519MLKEM768 |
+
+### CI에 넣기
+
+`--fail-on high`를 주면 HIGH가 있을 때 종료코드가 1이 됩니다.
+
+```yaml
+# .github/workflows/pqc.yml
+name: pqc
+on: [push, pull_request]
+jobs:
+  scan:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with: { go-version: '1.27' }
+      - run: go install github.com/YoungsoonLee/pqc/cmd/pqc@latest
+      - run: pqc scan . --fail-on high
+```
+
+## 2. 점검: `pqc tls`
+
+```sh
+$ pqc tls cloudflare.com github.com
+Summary:
+  cloudflare.com:443   TLS 1.3  X25519MLKEM768   ✓ PQC
+  github.com:443       TLS 1.3  X25519           ✗ not PQC
+```
+
+키교환 방식, TLS 버전, 인증서 알고리즘과 만료일(NIST IR 8547 초안의 2030/2035 기준)을 함께 보여줍니다.
+
+## 3. 적용: `pqc proxy`
+
+서버 코드를 고칠 수 없을 때 앞단에 두기만 하면 됩니다.
+
+```
+클라이언트 ──(TLS 1.3 + X25519MLKEM768)──▶ pqc proxy ──(기존 방식)──▶ 기존 서버
+```
+
+```sh
+# 운영
+pqc proxy --listen :443 --backend 127.0.0.1:8080 --cert cert.pem --key key.pem
+
+# 빠른 테스트 (자체서명 인증서 자동 생성)
+pqc proxy --listen :8443 --backend 127.0.0.1:8080 --self-signed
+
+# 기존 HTTPS 서버 앞에
+pqc proxy --listen :443 --backend legacy.internal:8443 --backend-tls --cert cert.pem --key key.pem
+
+# PQC를 지원하지 않는 클라이언트는 거부
+pqc proxy ... --pqc-only
+```
+
+- 기본 모드에서는 PQC를 지원하지 않는 오래된 클라이언트도 기존 방식으로 접속할 수 있습니다. 연결마다 `pqc=true/false`가 로그에 남으므로 전환 진행률을 확인할 수 있습니다.
+- TCP 수준 프록시라 HTTP뿐 아니라 TLS 위의 모든 프로토콜에 쓸 수 있습니다. 대신 HTTP 헤더(`X-Forwarded-For` 등)는 추가하지 않습니다.
+- 인증서는 여전히 RSA/ECDSA입니다. 공인 CA와 브라우저가 아직 ML-DSA 인증서를 지원하지 않기 때문입니다. HNDL 위험은 키교환에서 오므로, 지금 막아야 할 위험은 이 프록시로 해소됩니다.
+
+## 한계
+
+- 패턴 분석(Go 이외 언어)은 오탐·미탐이 있을 수 있습니다. 결과는 **전환 대상 목록(인벤토리)의 출발점**으로 쓰세요.
+- 바이너리, 컨테이너 이미지, HSM·클라우드 KMS 안의 키는 아직 검사하지 않습니다.
+
+## 로드맵
+
+1. ✅ 진단 (`scan`, `tls`)
+2. ✅ PQC TLS 프록시 (`proxy`)
+3. ⬜ 쓰기 쉬운 하이브리드 PQC 라이브러리 (`Seal`/`Open`, `Sign`/`Verify`)
+4. ⬜ 자동 수정 제안 (Go 코드·nginx·sshd 설정 diff 생성)
+5. ⬜ SARIF 출력 (GitHub Code Scanning 연동), KpqC 알고리즘 안내
