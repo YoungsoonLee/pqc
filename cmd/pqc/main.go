@@ -14,6 +14,7 @@ import (
 	"log/slog"
 	"os"
 	"os/signal"
+	"runtime/debug"
 	"strings"
 	"syscall"
 	"time"
@@ -25,7 +26,19 @@ import (
 	"github.com/YoungsoonLee/pqc/internal/scan"
 )
 
-var version = "0.1.0-dev"
+// version is set with -ldflags "-X main.version=..." for release builds;
+// otherwise the module version from "go install ...@vX.Y.Z" is used.
+var version = ""
+
+func versionString() string {
+	if version != "" {
+		return version
+	}
+	if bi, ok := debug.ReadBuildInfo(); ok && bi.Main.Version != "" && bi.Main.Version != "(devel)" {
+		return bi.Main.Version
+	}
+	return "devel"
+}
 
 const usage = `pqc - post-quantum cryptography (PQC) migration helper
 
@@ -71,7 +84,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 	case "proxy":
 		err = runProxy(rest, stderr)
 	case "version", "--version", "-v":
-		fmt.Fprintln(stdout, "pqc", version)
+		fmt.Fprintln(stdout, "pqc", versionString())
 	case "help", "-h", "--help":
 		fmt.Fprint(stdout, usage)
 	default:

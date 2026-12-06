@@ -172,3 +172,7 @@ vk, _ = hybrid.ParseVerifyingKey(pemBytes)
 3. ✅ 하이브리드 PQC 라이브러리 (`hybrid`, `pqctls`)
 4. ⬜ 자동 수정 제안 (Go 코드·nginx·sshd 설정 diff 생성)
 5. ⬜ SARIF 출력 (GitHub Code Scanning 연동), KpqC 알고리즘 안내
+
+## 라이선스
+
+Apache License 2.0. [LICENSE](LICENSE)를 참고하세요.

@@ -170,3 +170,7 @@ vk, _ = hybrid.ParseVerifyingKey(pemBytes)
 3. ✅ Hybrid PQC library (`hybrid`, `pqctls`)
 4. ⬜ Suggested fixes (diffs for Go code, nginx and sshd configs)
 5. ⬜ SARIF output (GitHub code scanning), guidance on Korean KpqC algorithms
+
+## License
+
+Apache License 2.0. See [LICENSE](LICENSE).
