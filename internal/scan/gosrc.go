@@ -116,6 +116,8 @@ var goPackages = map[string]goPackage{
 	"github.com/cloudflare/circl/kem/mlkem":   {def: withAlgo(pqcOK, "ML-KEM (circl)")},
 	"github.com/cloudflare/circl/sign/mldsa":  {def: withAlgo(pqcOK, "ML-DSA (circl)")},
 	"github.com/cloudflare/circl/sign/slhdsa": {def: withAlgo(pqcOK, "SLH-DSA (circl)")},
+	"github.com/YoungsoonLee/pqc/hybrid":      {def: withAlgo(pqcOK, "Hybrid ML-KEM/ML-DSA (pqc/hybrid)")},
+	"github.com/YoungsoonLee/pqc/pqctls":      {def: withAlgo(pqcOK, "TLS PQC hybrid (pqc/pqctls)")},
 }
 
 // scanGoFile reports crypto usage in one Go source file.
@@ -216,6 +218,29 @@ func scanGoFile(path, display string) ([]finding.Finding, error) {
 		if !info.used {
 			r := goPackages[p].def
 			add(info.pos, r, `import "`+p+`"`)
+		}
+	}
+
+	// A file that uses a PQC package next to a classical one is most likely
+	// already a hybrid construction (e.g. Ed25519 + ML-DSA): keep it in the
+	// inventory, but do not ask for migration.
+	hasPQC := false
+	for p := range imported {
+		// pqctls only configures TLS; it does not pair with other algorithms in the file.
+		if goPackages[p].def.sev == finding.OK && p != "github.com/YoungsoonLee/pqc/pqctls" {
+			hasPQC = true
+		}
+	}
+	if hasPQC {
+		for i, f := range out {
+			switch f.Category {
+			case finding.Signature, finding.KeyExchange, finding.Encryption, finding.KeyGeneration:
+				if f.Severity > finding.Info {
+					out[i].Severity = finding.Info
+					out[i].Message += " Used in the same file as a PQC algorithm, so this is likely a hybrid construction."
+					out[i].Fix = ""
+				}
+			}
 		}
 	}
 	return out, nil

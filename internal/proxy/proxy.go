@@ -20,6 +20,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/YoungsoonLee/pqc/pqctls"
 )
 
 // Config configures a Proxy.
@@ -56,12 +58,6 @@ type Proxy struct {
 	wg    sync.WaitGroup
 }
 
-// PQC hybrid groups first; classical fallbacks after unless PQCOnly.
-var (
-	pqcGroups       = []tls.CurveID{tls.X25519MLKEM768, tls.SecP256r1MLKEM768, tls.SecP384r1MLKEM1024}
-	classicalGroups = []tls.CurveID{tls.X25519, tls.CurveP256, tls.CurveP384}
-)
-
 // New validates cfg and builds the server TLS configuration.
 func New(cfg Config) (*Proxy, error) {
 	if cfg.Listen == "" || cfg.Backend == "" {
@@ -85,14 +81,12 @@ func New(cfg Config) (*Proxy, error) {
 		cert = &c
 	}
 
-	tc := &tls.Config{
-		Certificates:     []tls.Certificate{*cert},
-		MinVersion:       tls.VersionTLS12,
-		CurvePreferences: append(append([]tls.CurveID{}, pqcGroups...), classicalGroups...),
-	}
+	tc := pqctls.Config(&tls.Config{
+		Certificates: []tls.Certificate{*cert},
+		MinVersion:   tls.VersionTLS12,
+	})
 	if cfg.PQCOnly {
-		tc.MinVersion = tls.VersionTLS13
-		tc.CurvePreferences = append([]tls.CurveID{}, pqcGroups...)
+		tc = pqctls.Strict(tc)
 	}
 	return &Proxy{cfg: cfg, tls: tc}, nil
 }
@@ -165,12 +159,7 @@ func (p *Proxy) handle(ctx context.Context, raw net.Conn) {
 		return
 	}
 	st := tc.ConnectionState()
-	pqc := false
-	for _, g := range pqcGroups {
-		if st.CurveID == g {
-			pqc = true
-		}
-	}
+	pqc := pqctls.ConnectionIsPQC(st)
 	if pqc {
 		p.Stats.PQC.Add(1)
 	} else {

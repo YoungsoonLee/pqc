@@ -11,6 +11,7 @@
 | `pqc scan` | 코드·설정·인증서에서 양자취약 암호를 찾고 조치 방법을 알려줌 | 명령어 한 줄 |
 | `pqc tls` | TLS 서버가 PQC 하이브리드 키교환을 쓰는지 점검 | 호스트 이름 |
 | `pqc proxy` | 기존 서버 앞에 두면 외부 통신이 PQC로 보호됨 (**코드 수정 없음**) | 인증서 |
+| Go 라이브러리 | 새 코드용 `hybrid`(암호화/서명), `pqctls`(TLS 한 줄 적용) | `go get` |
 
 표준 라이브러리만 사용합니다 (Go 1.27의 `crypto/mlkem`, `crypto/mldsa`, `crypto/tls`). 암호 알고리즘을 직접 구현하지 않습니다.
 
@@ -104,6 +105,61 @@ pqc proxy ... --pqc-only
 - TCP 수준 프록시라 HTTP뿐 아니라 TLS 위의 모든 프로토콜에 쓸 수 있습니다. 대신 HTTP 헤더(`X-Forwarded-For` 등)는 추가하지 않습니다.
 - 인증서는 여전히 RSA/ECDSA입니다. 공인 CA와 브라우저가 아직 ML-DSA 인증서를 지원하지 않기 때문입니다. HNDL 위험은 키교환에서 오므로, 지금 막아야 할 위험은 이 프록시로 해소됩니다.
 
+## 4. 코드에 넣기: Go 라이브러리
+
+새로 작성하는 코드에서는 알고리즘을 고민할 필요 없이 두 개의 작은 패키지로 양자내성 암호를 쓸 수 있습니다.
+
+```sh
+go get github.com/YoungsoonLee/pqc
+```
+
+### `pqctls` — 기존 `tls.Config`를 한 줄로 PQC 적용
+
+```go
+import "github.com/YoungsoonLee/pqc/pqctls"
+
+srv := &http.Server{TLSConfig: pqctls.Config(myTLSConfig)} // PQC 우선, 구형 클라이언트도 허용
+srv := &http.Server{TLSConfig: pqctls.Strict(myTLSConfig)} // TLS 1.3 + PQC만 허용
+
+pqctls.ConnectionIsPQC(conn.ConnectionState())              // 이 연결이 PQC를 썼는지 확인
+```
+
+`Config`는 하이브리드 그룹(X25519MLKEM768 등)을 맨 앞에 두고, TLS 1.3 미만으로 제한된 `MaxVersion`을 제거합니다. 입력값은 바꾸지 않습니다.
+
+### `hybrid` — 암호화와 서명
+
+```go
+import "github.com/YoungsoonLee/pqc/hybrid"
+
+// 암호화: ML-KEM-768 + X25519 (HPKE, RFC 9180), AES-256-GCM
+dk, _ := hybrid.GenerateDecryptionKey()        // 수신자가 보관
+ek := dk.EncryptionKey()                       // 공개
+ct, _ := hybrid.Seal(ek, []byte("secret"), nil)
+pt, _ := hybrid.Open(dk, ct, nil)
+
+// 서명: Ed25519 + ML-DSA-65, 둘 다 유효해야 통과
+sk, _ := hybrid.GenerateSigningKey()
+vk := sk.VerifyingKey()
+sig, _ := sk.Sign(msg)
+err := vk.Verify(msg, sig)                     // nil이면 유효
+
+// 키 저장/불러오기 (바이트 또는 PEM)
+os.WriteFile("vk.pem", hybrid.EncodePEM(vk.Bytes()), 0o644)
+vk, _ = hybrid.ParseVerifyingKey(pemBytes)
+```
+
+- **하이브리드**: PQC 알고리즘과 기존 알고리즘 중 하나만 안전해도 전체가 안전합니다.
+- **암호 민첩성(crypto agility)**: 모든 키·암호문·서명에 알고리즘 정보가 담긴 헤더가 있어, 나중에 알고리즘을 추가해도 저장된 데이터가 깨지지 않습니다. 더 엄격한 정책이 필요하면 `KEMP256`, `KEMHigh`(ML-KEM-1024 + P-384)를 쓸 수 있습니다.
+- **직접 구현한 암호 없음**: 표준 라이브러리의 `crypto/hpke`, `crypto/mlkem`, `crypto/mldsa`, `crypto/ed25519`만 조합합니다.
+- 데이터 형식은 이 패키지 전용입니다 (서명 방식은 IETF composite 서명 초안의 아이디어를 따르지만 형식이 호환되지는 않습니다).
+
+| 기본 설정 | 크기 |
+|---|---|
+| 암호화 키 | 1,222 바이트 |
+| 암호문 오버헤드 | 1,144 바이트 |
+| 검증 키 | 1,990 바이트 |
+| 서명 | 3,379 바이트 |
+
 ## 한계
 
 - 패턴 분석(Go 이외 언어)은 오탐·미탐이 있을 수 있습니다. 결과는 **전환 대상 목록(인벤토리)의 출발점**으로 쓰세요.
@@ -113,6 +169,6 @@ pqc proxy ... --pqc-only
 
 1. ✅ 진단 (`scan`, `tls`)
 2. ✅ PQC TLS 프록시 (`proxy`)
-3. ⬜ 쓰기 쉬운 하이브리드 PQC 라이브러리 (`Seal`/`Open`, `Sign`/`Verify`)
+3. ✅ 하이브리드 PQC 라이브러리 (`hybrid`, `pqctls`)
 4. ⬜ 자동 수정 제안 (Go 코드·nginx·sshd 설정 diff 생성)
 5. ⬜ SARIF 출력 (GitHub Code Scanning 연동), KpqC 알고리즘 안내

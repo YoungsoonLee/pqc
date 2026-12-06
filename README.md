@@ -11,6 +11,7 @@ A large enough quantum computer will break RSA and elliptic-curve cryptography (
 | `pqc scan` | Finds quantum-vulnerable crypto in code, configs and certificates, and tells you how to fix it | One command |
 | `pqc tls` | Checks whether TLS servers use a PQC hybrid key exchange | A host name |
 | `pqc proxy` | Put it in front of an existing server and external traffic is PQC-protected (**no code changes**) | A certificate |
+| Go library | `hybrid` (encrypt/sign) and `pqctls` (one-line TLS upgrade) for new code | `go get` |
 
 It uses only the Go standard library (`crypto/mlkem`, `crypto/mldsa`, `crypto/tls` in Go 1.27) and implements no cryptographic primitives itself.
 
@@ -102,6 +103,61 @@ pqc proxy ... --pqc-only
 - It is a TCP-level proxy, so it works for any protocol over TLS, not only HTTP. It does not add HTTP headers such as `X-Forwarded-For`.
 - The certificate is still RSA/ECDSA, because public CAs and browsers do not support ML-DSA certificates yet. The HNDL risk comes from key exchange, which the proxy fixes today.
 
+## 4. Build it in: Go library
+
+For new code, two small packages give you quantum-resistant crypto without having to choose algorithms.
+
+```sh
+go get github.com/YoungsoonLee/pqc
+```
+
+### `pqctls` — PQC for an existing `tls.Config` in one line
+
+```go
+import "github.com/YoungsoonLee/pqc/pqctls"
+
+srv := &http.Server{TLSConfig: pqctls.Config(myTLSConfig)} // prefer PQC, still accept old clients
+srv := &http.Server{TLSConfig: pqctls.Strict(myTLSConfig)} // TLS 1.3 + PQC only
+
+pqctls.ConnectionIsPQC(conn.ConnectionState())              // did this connection use PQC?
+```
+
+`Config` puts the hybrid groups (X25519MLKEM768, ...) first and removes a `MaxVersion` below TLS 1.3. It never modifies its input.
+
+### `hybrid` — encryption and signatures
+
+```go
+import "github.com/YoungsoonLee/pqc/hybrid"
+
+// Encryption: ML-KEM-768 + X25519 via HPKE (RFC 9180), AES-256-GCM
+dk, _ := hybrid.GenerateDecryptionKey()        // recipient keeps this
+ek := dk.EncryptionKey()                       // publish this
+ct, _ := hybrid.Seal(ek, []byte("secret"), nil)
+pt, _ := hybrid.Open(dk, ct, nil)
+
+// Signatures: Ed25519 + ML-DSA-65, both must verify
+sk, _ := hybrid.GenerateSigningKey()
+vk := sk.VerifyingKey()
+sig, _ := sk.Sign(msg)
+err := vk.Verify(msg, sig)                     // nil means valid
+
+// Store and load keys (raw bytes or PEM)
+os.WriteFile("vk.pem", hybrid.EncodePEM(vk.Bytes()), 0o644)
+vk, _ = hybrid.ParseVerifyingKey(pemBytes)
+```
+
+- **Hybrid**: secure as long as either the post-quantum or the classical algorithm holds.
+- **Crypto agility**: every key, ciphertext and signature carries a header with the algorithm suite, so new algorithms can be added without breaking stored data. `KEMP256` and `KEMHigh` (ML-KEM-1024 + P-384) are available for stricter policies.
+- **No home-made primitives**: only `crypto/hpke`, `crypto/mlkem`, `crypto/mldsa` and `crypto/ed25519` from the standard library.
+- The wire format is specific to this package (the signature construction follows the IETF composite-signature idea but is not wire-compatible with it).
+
+| Default suite | Size |
+|---|---|
+| Encryption key | 1,222 bytes |
+| Ciphertext overhead | 1,144 bytes |
+| Verifying key | 1,990 bytes |
+| Signature | 3,379 bytes |
+
 ## Limitations
 
 - Pattern analysis (non-Go languages) can have false positives and false negatives. Treat results as the **starting point of an inventory**.
@@ -111,6 +167,6 @@ pqc proxy ... --pqc-only
 
 1. ✅ Discovery (`scan`, `tls`)
 2. ✅ PQC TLS proxy (`proxy`)
-3. ⬜ Easy hybrid PQC library (`Seal`/`Open`, `Sign`/`Verify`)
+3. ✅ Hybrid PQC library (`hybrid`, `pqctls`)
 4. ⬜ Suggested fixes (diffs for Go code, nginx and sshd configs)
 5. ⬜ SARIF output (GitHub code scanning), guidance on Korean KpqC algorithms

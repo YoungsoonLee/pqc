@@ -88,6 +88,10 @@ func inspectCertData(data []byte, display string) []finding.Finding {
 			}
 		case "RSA PUBLIC KEY":
 			out = append(out, keyFinding("RSA", display, false))
+		case "PQC HYBRID DECRYPTION KEY", "PQC HYBRID SIGNING KEY":
+			out = append(out, keyFinding("ML-KEM/ML-DSA hybrid", display, true))
+		case "PQC HYBRID ENCRYPTION KEY", "PQC HYBRID VERIFYING KEY":
+			out = append(out, keyFinding("ML-KEM/ML-DSA hybrid", display, false))
 		case "ENCRYPTED PRIVATE KEY":
 			out = append(out, finding.Finding{
 				Severity: finding.Info, Category: finding.PrivateKey, Algorithm: "unknown (encrypted)",

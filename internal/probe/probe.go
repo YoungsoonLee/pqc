@@ -13,20 +13,8 @@ import (
 
 	"github.com/YoungsoonLee/pqc/internal/finding"
 	"github.com/YoungsoonLee/pqc/internal/scan"
+	"github.com/YoungsoonLee/pqc/pqctls"
 )
-
-// PQCGroups are the hybrid post-quantum key exchange groups Go supports,
-// offered first so that a capable server will pick one.
-var PQCGroups = []tls.CurveID{tls.X25519MLKEM768, tls.SecP256r1MLKEM768, tls.SecP384r1MLKEM1024}
-
-// IsPQC reports whether a negotiated group is quantum-resistant.
-func IsPQC(id tls.CurveID) bool {
-	switch id {
-	case tls.X25519MLKEM768, tls.SecP256r1MLKEM768, tls.SecP384r1MLKEM1024, tls.MLKEM1024:
-		return true
-	}
-	return false
-}
 
 // Result describes one probed endpoint.
 type Result struct {
@@ -69,14 +57,14 @@ func Probe(ctx context.Context, target string, opts Options) (*Result, error) {
 		sni = host
 	}
 
-	cfg := &tls.Config{
+	// Offer the PQC groups first so a capable server picks one.
+	cfg := pqctls.Config(&tls.Config{
 		ServerName: sni,
 		// We only inspect the server; chain validity is reported separately
 		// so that internal/self-signed servers can still be inventoried.
 		InsecureSkipVerify: true,
 		MinVersion:         tls.VersionTLS10,
-		CurvePreferences:   append(append([]tls.CurveID{}, PQCGroups...), tls.X25519, tls.CurveP256, tls.CurveP384, tls.CurveP521),
-	}
+	})
 	dialer := &tls.Dialer{NetDialer: &net.Dialer{Timeout: opts.Timeout}, Config: cfg}
 	ctx, cancel := context.WithTimeout(ctx, opts.Timeout)
 	defer cancel()
@@ -91,7 +79,7 @@ func Probe(ctx context.Context, target string, opts Options) (*Result, error) {
 		Target:      target,
 		TLSVersion:  tls.VersionName(st.Version),
 		KeyExchange: curveName(st.CurveID),
-		PQC:         IsPQC(st.CurveID),
+		PQC:         pqctls.IsPQC(st.CurveID),
 		CipherSuite: tls.CipherSuiteName(st.CipherSuite),
 	}
 

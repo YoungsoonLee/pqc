@@ -66,6 +66,7 @@ func TestScanSample(t *testing.T) {
 		{"legacy/legacy.go", 28, finding.High, "TLS"}, // CurvePreferences without MLKEM
 		{"legacy/legacy.go", 29, finding.High, "TLS"}, // MaxVersion TLS 1.2
 		{"modern/modern.go", 0, finding.OK, "ML-KEM"},
+		{"modern/modern.go", 0, finding.Info, "X25519"}, // hybrid: downgraded
 		// Java / Python / Node
 		{"Crypto.java", 3, finding.Medium, "RSA"},
 		{"Crypto.java", 4, finding.High, "RSA"},
@@ -92,7 +93,7 @@ func TestScanSample(t *testing.T) {
 		if strings.HasSuffix(f.File, "nginx.conf") && (f.Line == 6 || f.Line == 7) {
 			t.Errorf("nginx PQC-ready server block flagged: %+v", f)
 		}
-		if strings.HasSuffix(f.File, "modern/modern.go") && f.Severity > finding.OK {
+		if strings.HasSuffix(f.File, "modern/modern.go") && f.Severity > finding.Info {
 			t.Errorf("modern.go flagged: %+v", f)
 		}
 		if strings.HasSuffix(f.File, "legacy/legacy.go") && strings.Contains(f.Snippet, "sha256") {
