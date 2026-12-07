@@ -126,11 +126,18 @@ func parseInterspersed(fs *flag.FlagSet, args []string) ([]string, error) {
 
 type outputFlags struct {
 	format, failOn, minSev string
-	verbose, noColor       bool
+	verbose, noColor, kpqc bool
+	sarif                  bool // whether --format sarif is allowed
 }
 
-func (o *outputFlags) register(fs *flag.FlagSet) {
-	fs.StringVar(&o.format, "format", "text", "output format: text | json")
+func (o *outputFlags) register(fs *flag.FlagSet, sarif bool) {
+	o.sarif = sarif
+	formats := "text | json"
+	if sarif {
+		formats += " | sarif (GitHub code scanning)"
+	}
+	fs.StringVar(&o.format, "format", "text", "output format: "+formats)
+	fs.BoolVar(&o.kpqc, "kpqc", false, "add the Korean KpqC algorithms (SMAUG-T, NTRU+, HAETAE, AIMer) to the advice")
 	fs.StringVar(&o.failOn, "fail-on", "", "exit with code 1 if any finding is at or above this severity (e.g. high, medium) — for CI")
 	fs.StringVar(&o.minSev, "min-severity", "ok", "hide findings below this severity (ok, info, low, medium, high)")
 	fs.BoolVar(&o.verbose, "verbose", false, "print the fix under each finding instead of a numbered list at the end")
@@ -142,7 +149,17 @@ func (o *outputFlags) render(w io.Writer, title string, fs []finding.Finding, te
 	if err != nil {
 		return exitError, err
 	}
+	if o.kpqc {
+		scan.AddKpqCAdvice(fs)
+	}
 	switch o.format {
+	case "sarif":
+		if !o.sarif {
+			return exitError, errors.New("--format sarif needs file locations and is only available for pqc scan")
+		}
+		if err := report.SARIF(w, fs, versionString(), minSev); err != nil {
+			return exitError, err
+		}
 	case "json":
 		if err := report.JSON(w, fs, jsonExtra); err != nil {
 			return exitError, err
@@ -152,7 +169,7 @@ func (o *outputFlags) render(w io.Writer, title string, fs []finding.Finding, te
 			Color: !o.noColor && report.IsTerminal(w), MinSeverity: minSev, Verbose: o.verbose,
 		})
 	default:
-		return exitError, fmt.Errorf("unknown format %q (want text or json)", o.format)
+		return exitError, fmt.Errorf("unknown format %q", o.format)
 	}
 	if o.failOn != "" {
 		th, err := finding.ParseSeverity(o.failOn)
@@ -172,7 +189,7 @@ func runScan(args []string, stdout, stderr io.Writer) (int, error) {
 	fs := flag.NewFlagSet("pqc scan", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	var out outputFlags
-	out.register(fs)
+	out.register(fs, true)
 	var opts scan.Options
 	fs.BoolVar(&opts.IncludeVendor, "include-vendor", false, "also scan vendor/ and node_modules/")
 	fs.BoolVar(&opts.IncludeTests, "include-tests", false, "also scan *_test.go and testdata/")
@@ -323,7 +340,7 @@ func runTLS(args []string, stdout, stderr io.Writer) (int, error) {
 	fs := flag.NewFlagSet("pqc tls", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	var out outputFlags
-	out.register(fs)
+	out.register(fs, false)
 	timeout := fs.Duration("timeout", 10*time.Second, "connection timeout")
 	sni := fs.String("sni", "", "SNI server name (default: the host name)")
 	fs.Usage = func() {

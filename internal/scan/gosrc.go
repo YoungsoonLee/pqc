@@ -248,9 +248,9 @@ func scanGoFile(path, display string) ([]finding.Finding, error) {
 
 // checkTLSField inspects tls.Config fields that can disable PQC key exchange.
 func checkTLSField(fset *token.FileSet, display, tlsName, field string, val ast.Expr) []finding.Finding {
-	mk := func(msg, fix, snippet string) []finding.Finding {
+	mk := func(algo, msg, fix, snippet string) []finding.Finding {
 		return []finding.Finding{{
-			Severity: finding.High, Category: finding.TLSConfig, Algorithm: "TLS",
+			Severity: finding.High, Category: finding.TLSConfig, Algorithm: algo,
 			File: display, Line: fset.Position(val.Pos()).Line, Snippet: snippet,
 			Message: msg, Fix: fix, Source: "go-ast",
 		}}
@@ -272,7 +272,7 @@ func checkTLSField(fset *token.FileSet, display, tlsName, field string, val ast.
 				}
 			}
 		}
-		return mk("tls.Config.CurvePreferences has no PQC hybrid group, so quantum-resistant key exchange is disabled.",
+		return mk("TLS groups", "tls.Config.CurvePreferences has no PQC hybrid group, so quantum-resistant key exchange is disabled.",
 			fixTLSCurves, "CurvePreferences: ["+strings.Join(names, ", ")+"]")
 	case "MaxVersion":
 		sel, ok := val.(*ast.SelectorExpr)
@@ -282,7 +282,7 @@ func checkTLSField(fset *token.FileSet, display, tlsName, field string, val ast.
 		if id, ok := sel.X.(*ast.Ident); ok && id.Name == tlsName {
 			switch sel.Sel.Name {
 			case "VersionTLS10", "VersionTLS11", "VersionTLS12", "VersionSSL30":
-				return mk("tls.Config.MaxVersion is below TLS 1.3, so the PQC hybrid key exchange cannot be used.",
+				return mk("TLS version", "tls.Config.MaxVersion is below TLS 1.3, so the PQC hybrid key exchange cannot be used.",
 					fixTLSVer, "MaxVersion: "+tlsName+"."+sel.Sel.Name)
 			}
 		}

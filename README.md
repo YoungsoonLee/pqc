@@ -48,24 +48,33 @@ Severity:
 | **LOW** | Weak regardless of quantum | MD5, SHA-1 |
 | **OK** | Already quantum-resistant | ML-KEM, ML-DSA, X25519MLKEM768 |
 
-### In CI
+### In CI and GitHub code scanning
 
-With `--fail-on high` the exit code is 1 when any HIGH finding exists.
+Add the action to any repository. Findings show up in the **Security → Code scanning** tab and on pull requests:
 
 ```yaml
 # .github/workflows/pqc.yml
 name: pqc
 on: [push, pull_request]
+permissions:
+  contents: read
+  security-events: write
 jobs:
   scan:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
-        with: { go-version: '1.27' }
-      - run: go install github.com/YoungsoonLee/pqc/cmd/pqc@latest
-      - run: pqc scan . --fail-on high
+      - uses: YoungsoonLee/pqc@v0.3.0
+        with:
+          fail-on: high        # optional: fail the job on HIGH findings
+          # kpqc: "true"       # optional: add Korean KpqC algorithm advice
 ```
+
+Or run the CLI yourself: `pqc scan . --format sarif > pqc.sarif` writes SARIF 2.1.0 for any tool that imports it, and `--fail-on high` makes the exit code 1 when any HIGH finding exists.
+
+### Korean public sector: `--kpqc`
+
+`pqc scan --kpqc` adds the algorithms selected by Korea's KpqC competition (SMAUG-T, NTRU+, HAETAE, AIMer) to the advice. See [docs/kpqc.md](docs/kpqc.md) for the algorithms, Korea's migration timeline and what this tool does and does not cover.
 
 ## 2. Check: `pqc tls`
 
@@ -203,7 +212,8 @@ vk, _ = hybrid.ParseVerifyingKey(pemBytes)
 2. ✅ PQC TLS proxy (`proxy`)
 3. ✅ Hybrid PQC library (`hybrid`, `pqctls`)
 4. ✅ Automatic fixes (`fix`: Go TLS config, GODEBUG, nginx, sshd)
-5. ⬜ SARIF output (GitHub code scanning), guidance on Korean KpqC algorithms
+5. ✅ SARIF output, GitHub Action, Korean KpqC guidance
+6. ⬜ More languages in the AST scanner (Java, Python), container image scanning
 
 ## License
 

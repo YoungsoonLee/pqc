@@ -50,24 +50,33 @@ pqc scan . --format json        # 다른 도구에서 쓰기
 | **LOW** | 양자와 무관한 약한 알고리즘 | MD5, SHA-1 |
 | **OK** | 이미 양자내성 | ML-KEM, ML-DSA, X25519MLKEM768 |
 
-### CI에 넣기
+### CI와 GitHub Code Scanning
 
-`--fail-on high`를 주면 HIGH가 있을 때 종료코드가 1이 됩니다.
+어느 저장소에든 Action을 추가하면 결과가 **Security → Code scanning** 탭과 PR에 표시됩니다.
 
 ```yaml
 # .github/workflows/pqc.yml
 name: pqc
 on: [push, pull_request]
+permissions:
+  contents: read
+  security-events: write
 jobs:
   scan:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
-        with: { go-version: '1.27' }
-      - run: go install github.com/YoungsoonLee/pqc/cmd/pqc@latest
-      - run: pqc scan . --fail-on high
+      - uses: YoungsoonLee/pqc@v0.3.0
+        with:
+          fail-on: high        # 선택: HIGH가 있으면 작업 실패
+          # kpqc: "true"       # 선택: 한국형 KpqC 알고리즘 안내 추가
 ```
+
+CLI를 직접 쓸 수도 있습니다. `pqc scan . --format sarif > pqc.sarif`는 SARIF 2.1.0 형식으로 저장하므로 SARIF를 읽는 다른 도구에서도 쓸 수 있고, `--fail-on high`를 주면 HIGH가 있을 때 종료코드가 1이 됩니다.
+
+### 공공 부문: `--kpqc`
+
+`pqc scan --kpqc`를 쓰면 한국 KpqC 공모전에서 선정된 알고리즘(SMAUG-T, NTRU+, HAETAE, AIMer)이 조치 방법에 함께 표시됩니다. 알고리즘 설명, 국내 전환 일정, 이 도구가 지원하는 범위는 [docs/kpqc.ko.md](docs/kpqc.ko.md)를 참고하세요.
 
 ## 2. 점검: `pqc tls`
 
@@ -205,7 +214,8 @@ vk, _ = hybrid.ParseVerifyingKey(pemBytes)
 2. ✅ PQC TLS 프록시 (`proxy`)
 3. ✅ 하이브리드 PQC 라이브러리 (`hybrid`, `pqctls`)
 4. ✅ 자동 수정 (`fix`: Go TLS 설정, GODEBUG, nginx, sshd)
-5. ⬜ SARIF 출력 (GitHub Code Scanning 연동), KpqC 알고리즘 안내
+5. ✅ SARIF 출력, GitHub Action, KpqC 안내
+6. ⬜ AST 분석 언어 확대(Java, Python), 컨테이너 이미지 검사
 
 ## 라이선스
 

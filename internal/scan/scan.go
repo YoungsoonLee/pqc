@@ -55,7 +55,7 @@ func Paths(paths []string, opts Options) (*Result, error) {
 
 // Walk calls fn for every regular file under paths, skipping VCS, build and
 // hidden directories (and vendor/testdata unless opts says otherwise).
-// display is the path shown to users. onErr receives unreadable entries.
+// display is the cleaned, slash-separated path shown to users. onErr receives unreadable entries.
 func Walk(paths []string, opts Options, fn func(path, display string), onErr func(path string, err error)) error {
 	for _, root := range paths {
 		info, err := os.Stat(root)
@@ -92,14 +92,9 @@ func Walk(paths []string, opts Options, fn func(path, display string), onErr fun
 			if !d.Type().IsRegular() {
 				return nil
 			}
-			display := path
-			if rel, err := filepath.Rel(root, path); err == nil {
-				display = filepath.ToSlash(filepath.Join(filepath.Base(filepath.Clean(root)), rel))
-				if filepath.Clean(root) == "." {
-					display = filepath.ToSlash(rel)
-				}
-			}
-			fn(path, display)
+			// Show the path as given (relative to the working directory when the
+			// root is relative), so it is clickable and valid in SARIF.
+			fn(path, filepath.ToSlash(filepath.Clean(path)))
 			return nil
 		})
 		if err != nil {

@@ -1,0 +1,79 @@
+name: PQC scan
+description: Find quantum-vulnerable cryptography in code, configs and certificates, and report it to GitHub code scanning.
+author: YoungsoonLee
+branding:
+  icon: shield
+  color: purple
+
+inputs:
+  path:
+    description: Path to scan, relative to the repository root.
+    default: "."
+  fail-on:
+    description: Fail the job if any finding is at or above this severity (high, medium, low). Empty means never fail.
+    default: ""
+  min-severity:
+    description: Only report findings at or above this severity (info, low, medium, high).
+    default: "low"
+  upload-sarif:
+    description: Upload results to GitHub code scanning. Needs `permissions: security-events: write`.
+    default: "true"
+  kpqc:
+    description: Add the Korean KpqC algorithms (SMAUG-T, NTRU+, HAETAE, AIMer) to the advice.
+    default: "false"
+
+outputs:
+  sarif-file:
+    description: Path of the SARIF file that was written.
+    value: ${{ steps.scan.outputs.sarif-file }}
+
+runs:
+  using: composite
+  steps:
+    - name: Set up Go
+      uses: actions/setup-go@v5
+      with:
+        go-version: "1.27.x"
+        cache: false
+
+    # Build from the action's own source so the tool always matches the
+    # version referenced in `uses: YoungsoonLee/pqc@<ref>`.
+    - name: Build pqc
+      shell: bash
+      working-directory: ${{ github.action_path }}
+      run: go build -trimpath -o "$RUNNER_TEMP/pqc" ./cmd/pqc
+
+    - name: Scan
+      id: scan
+      shell: bash
+      env:
+        SCAN_PATH: ${{ inputs.path }}
+        MIN_SEVERITY: ${{ inputs.min-severity }}
+        KPQC: ${{ inputs.kpqc }}
+      run: |
+        args=(scan "$SCAN_PATH" --min-severity "$MIN_SEVERITY" --no-color)
+        if [ "$KPQC" = "true" ]; then args+=(--kpqc); fi
+        # Human-readable report in the job log.
+        "$RUNNER_TEMP/pqc" "${args[@]}"
+        sarif="$RUNNER_TEMP/pqc.sarif"
+        "$RUNNER_TEMP/pqc" "${args[@]}" --format sarif > "$sarif"
+        echo "sarif-file=$sarif" >> "$GITHUB_OUTPUT"
+
+    - name: Upload to code scanning
+      if: inputs.upload-sarif == 'true'
+      uses: github/codeql-action/upload-sarif@v3
+      with:
+        sarif_file: ${{ steps.scan.outputs.sarif-file }}
+        category: pqc
+
+    - name: Enforce fail-on
+      if: inputs.fail-on != ''
+      shell: bash
+      env:
+        SCAN_PATH: ${{ inputs.path }}
+        FAIL_ON: ${{ inputs.fail-on }}
+      run: |
+        if ! "$RUNNER_TEMP/pqc" scan "$SCAN_PATH" --fail-on "$FAIL_ON" --format json > /dev/null; then
+          echo "::error::pqc found findings at or above '$FAIL_ON'. See the report above or the code scanning tab."
+          exit 1
+        fi

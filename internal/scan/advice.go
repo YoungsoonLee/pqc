@@ -1,5 +1,7 @@
 package scan
 
+import "github.com/YoungsoonLee/pqc/internal/finding"
+
 // Shared remediation text, so every scanner gives the same advice.
 const (
 	fixKEX = "Move key exchange/encryption to hybrid ML-KEM (FIPS 203). " +
@@ -20,3 +22,36 @@ const (
 	fixGoVersion = "Upgrade to Go 1.24+; crypto/tls then uses the X25519MLKEM768 hybrid key exchange by default."
 	fixGODEBUG   = "Remove tlsmlkem=0. It disables the PQC hybrid key exchange in Go's crypto/tls."
 )
+
+// KpqC: the Korean post-quantum cryptography competition selected these
+// algorithms in January 2025. They are offered as extra advice for systems
+// that follow Korean national cryptography rules (pqc scan --kpqc).
+const (
+	kpqcKEM = "Korea (KpqC): SMAUG-T and NTRU+ are the KpqC-selected KEMs. If your system must follow Korean national cryptography rules, check the current NIS guidance for approved algorithms. See https://github.com/YoungsoonLee/pqc/blob/main/docs/kpqc.md"
+	kpqcSig = "Korea (KpqC): HAETAE and AIMer are the KpqC-selected signature schemes. If your system must follow Korean national cryptography rules, check the current NIS guidance for approved algorithms. See https://github.com/YoungsoonLee/pqc/blob/main/docs/kpqc.md"
+)
+
+// AddKpqCAdvice appends the Korean (KpqC) alternatives to the remediation
+// advice of findings where a KEM or signature algorithm has to be replaced.
+func AddKpqCAdvice(fs []finding.Finding) {
+	for i, f := range fs {
+		if f.Severity <= finding.Info {
+			continue
+		}
+		var note string
+		switch f.Category {
+		case finding.KeyExchange, finding.Encryption:
+			note = kpqcKEM
+		case finding.Signature, finding.Certificate:
+			note = kpqcSig
+		case finding.KeyGeneration, finding.PrivateKey:
+			note = kpqcKEM + " " + kpqcSig
+		default:
+			continue
+		}
+		if fs[i].Fix != "" {
+			fs[i].Fix += " "
+		}
+		fs[i].Fix += note
+	}
+}
