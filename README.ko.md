@@ -52,7 +52,7 @@ docker run --rm ghcr.io/youngsoonlee/pqc tls example.com
 docker run --rm -u "$(id -u):$(id -g)" -v "$PWD:/src" ghcr.io/youngsoonlee/pqc fix --write .
 ```
 
-이미지는 `linux/amd64`와 `linux/arm64`용이며, 셸이 없는 distroless 기반에서 root가 아닌 계정으로 실행됩니다. 태그는 `latest`, `0.3`, `0.3.1`이 있고, CI에서는 버전 태그를 고정해 쓰세요.
+이미지는 `linux/amd64`와 `linux/arm64`용이며, 셸이 없는 distroless 기반에서 root가 아닌 계정으로 실행됩니다. 태그는 릴리스 버전(예: `0.4.0`), 마이너 버전(`0.4`), `latest`가 있고, CI에서는 버전 태그를 고정해 쓰세요.
 
 ## 1. 진단: `pqc scan`
 
@@ -180,7 +180,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: YoungsoonLee/pqc@v0.3.1
+      - uses: YoungsoonLee/pqc@v0.4.0
         with:
           fail-on: high        # 선택: HIGH가 있으면 작업 실패
           # exclude: examples  # 선택: 제외할 경로, 쉼표로 구분

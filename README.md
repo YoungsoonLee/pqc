@@ -50,7 +50,7 @@ docker run --rm ghcr.io/youngsoonlee/pqc tls example.com
 docker run --rm -u "$(id -u):$(id -g)" -v "$PWD:/src" ghcr.io/youngsoonlee/pqc fix --write .
 ```
 
-The image is built for `linux/amd64` and `linux/arm64`, runs as a non-root user on a distroless base (no shell), and is tagged `latest`, `0.3` and `0.3.1`. Pin a version tag in CI.
+The image is built for `linux/amd64` and `linux/arm64`, runs as a non-root user on a distroless base (no shell), and is tagged with the release version (e.g. `0.4.0`), the minor version (`0.4`) and `latest`. Pin a version tag in CI.
 
 ## 1. Discover: `pqc scan`
 
@@ -178,7 +178,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: YoungsoonLee/pqc@v0.3.1
+      - uses: YoungsoonLee/pqc@v0.4.0
         with:
           fail-on: high        # optional: fail the job on HIGH findings
           # exclude: examples  # optional: skip paths, comma-separated
