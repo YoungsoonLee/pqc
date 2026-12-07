@@ -19,7 +19,20 @@ It uses only the Go standard library (`crypto/mlkem`, `crypto/mldsa`, `crypto/tl
 ## Install
 
 ```sh
-go install github.com/YoungsoonLee/pqc/cmd/pqc@latest
+brew install youngsoonlee/tap/pqc                       # macOS / Linux
+docker pull ghcr.io/youngsoonlee/pqc                     # any OS with Docker
+go install github.com/YoungsoonLee/pqc/cmd/pqc@latest   # with Go 1.27+
+```
+
+Or download a binary for macOS, Linux or Windows from the [releases page](https://github.com/YoungsoonLee/pqc/releases).
+
+With Docker, mount the code at `/src`:
+
+```sh
+docker run --rm -v "$PWD:/src" ghcr.io/youngsoonlee/pqc scan .
+docker run --rm ghcr.io/youngsoonlee/pqc tls example.com
+# pqc fix --write needs to write as your user:
+docker run --rm -u "$(id -u):$(id -g)" -v "$PWD:/src" ghcr.io/youngsoonlee/pqc fix --write .
 ```
 
 ## 1. Discover: `pqc scan`
@@ -66,7 +79,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: YoungsoonLee/pqc@v0.3.0
+      - uses: YoungsoonLee/pqc@v0.3.1
         with:
           fail-on: high        # optional: fail the job on HIGH findings
           # kpqc: "true"       # optional: add Korean KpqC algorithm advice

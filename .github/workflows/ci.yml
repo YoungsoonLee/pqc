@@ -31,3 +31,22 @@ jobs:
       - uses: ./
         with:
           kpqc: "true"
+
+  # Build the image (without pushing) so Dockerfile problems show up before a release.
+  docker:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          load: true
+          tags: pqc:ci
+          build-args: VERSION=ci
+      - name: Smoke test
+        run: |
+          docker run --rm pqc:ci version | grep -q "pqc ci"
+          mkdir -p /tmp/sample && printf 'ssl_protocols TLSv1.2;\n' > /tmp/sample/nginx.conf
+          docker run --rm -v /tmp/sample:/src pqc:ci scan . --no-color | tee /tmp/out.txt
+          grep -q "TLS version" /tmp/out.txt

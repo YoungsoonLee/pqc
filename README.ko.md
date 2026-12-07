@@ -21,7 +21,20 @@
 ## 설치
 
 ```sh
-go install github.com/YoungsoonLee/pqc/cmd/pqc@latest
+brew install youngsoonlee/tap/pqc                       # macOS / Linux
+docker pull ghcr.io/youngsoonlee/pqc                     # Docker가 있는 모든 OS
+go install github.com/YoungsoonLee/pqc/cmd/pqc@latest   # Go 1.27 이상
+```
+
+macOS, Linux, Windows용 실행파일은 [릴리스 페이지](https://github.com/YoungsoonLee/pqc/releases)에서 받을 수도 있습니다.
+
+Docker에서는 검사할 코드를 `/src`에 연결합니다.
+
+```sh
+docker run --rm -v "$PWD:/src" ghcr.io/youngsoonlee/pqc scan .
+docker run --rm ghcr.io/youngsoonlee/pqc tls example.com
+# pqc fix --write는 내 계정 권한으로 파일을 써야 합니다:
+docker run --rm -u "$(id -u):$(id -g)" -v "$PWD:/src" ghcr.io/youngsoonlee/pqc fix --write .
 ```
 
 ## 1. 진단: `pqc scan`
@@ -68,7 +81,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: YoungsoonLee/pqc@v0.3.0
+      - uses: YoungsoonLee/pqc@v0.3.1
         with:
           fail-on: high        # 선택: HIGH가 있으면 작업 실패
           # kpqc: "true"       # 선택: 한국형 KpqC 알고리즘 안내 추가
