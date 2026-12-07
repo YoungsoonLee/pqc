@@ -2,6 +2,11 @@
 
 [English](README.md) | **한국어**
 
+[![CI](https://github.com/YoungsoonLee/pqc/actions/workflows/ci.yml/badge.svg)](https://github.com/YoungsoonLee/pqc/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/YoungsoonLee/pqc)](https://github.com/YoungsoonLee/pqc/releases/latest)
+[![Go Reference](https://pkg.go.dev/badge/github.com/YoungsoonLee/pqc.svg)](https://pkg.go.dev/github.com/YoungsoonLee/pqc)
+[![License](https://img.shields.io/badge/license-Apache--2.0-blue)](LICENSE)
+
 양자컴퓨터가 등장하면 RSA·ECC(ECDSA, ECDH, X25519 등)는 깨집니다. 특히 **지금 수집된 암호화 트래픽이 나중에 복호화되는 공격(HNDL, Harvest Now Decrypt Later)** 때문에 키교환은 지금 바꿔야 합니다.
 
 `pqc`는 이 전환을 **누구나 쉽게** 시작할 수 있도록 돕는 단일 실행파일 도구입니다.
@@ -16,6 +21,10 @@
 
 표준 라이브러리만 사용합니다 (Go 1.27의 `crypto/mlkem`, `crypto/mldsa`, `crypto/tls`). 암호 알고리즘을 직접 구현하지 않습니다.
 
+![터미널에서 실행한 pqc scan, fix, tls](docs/images/demo.gif)
+
+*프로젝트를 검사하고, 자동 수정을 적용한 뒤 다시 검사하고, 운영 중인 서버 두 곳을 점검하는 모습입니다. `fix` 뒤에 남은 항목은 코드 수정이 필요하며, `scan`이 방법을 알려줍니다.*
+
 > 도구의 출력 메시지는 영어입니다.
 
 ## 설치
@@ -26,7 +35,13 @@ docker pull ghcr.io/youngsoonlee/pqc                     # Docker가 있는 모�
 go install github.com/YoungsoonLee/pqc/cmd/pqc@latest   # Go 1.27 이상
 ```
 
-macOS, Linux, Windows용 실행파일은 [릴리스 페이지](https://github.com/YoungsoonLee/pqc/releases)에서 받을 수도 있습니다.
+macOS, Linux, Windows용 실행파일(amd64, arm64)은 [릴리스 페이지](https://github.com/YoungsoonLee/pqc/releases)에서 받을 수도 있습니다. 받은 뒤 `checksums.txt`로 확인하세요.
+
+```sh
+shasum -a 256 -c checksums.txt --ignore-missing
+```
+
+업데이트는 `brew upgrade pqc`, `docker pull ghcr.io/youngsoonlee/pqc`, 또는 `go install ...@latest`를 다시 실행하면 됩니다. 설치된 버전은 `pqc version`으로 확인합니다.
 
 Docker에서는 검사할 코드를 `/src`에 연결합니다.
 
@@ -36,6 +51,8 @@ docker run --rm ghcr.io/youngsoonlee/pqc tls example.com
 # pqc fix --write는 내 계정 권한으로 파일을 써야 합니다:
 docker run --rm -u "$(id -u):$(id -g)" -v "$PWD:/src" ghcr.io/youngsoonlee/pqc fix --write .
 ```
+
+이미지는 `linux/amd64`와 `linux/arm64`용이며, 셸이 없는 distroless 기반에서 root가 아닌 계정으로 실행됩니다. 태그는 `latest`, `0.3`, `0.3.1`이 있고, CI에서는 버전 태그를 고정해 쓰세요.
 
 ## 1. 진단: `pqc scan`
 
@@ -53,6 +70,8 @@ pqc scan . --format json        # 다른 도구에서 쓰기
 - **Java/Kotlin, Python, Node.js, .NET, C/C++, Rust 등** (패턴 분석): JCA `KeyPairGenerator`/`Cipher`/`Signature`, `cryptography`/PyCryptodome, Node `crypto` 등
 - **설정**: nginx(`ssl_protocols`, `ssl_ecdh_curve`), OpenSSH(`KexAlgorithms`), Dockerfile·스크립트의 `openssl`/`ssh-keygen`, `GODEBUG=tlsmlkem=0`
 - **인증서·키**: PEM/DER 인증서, 개인키·공개키, OpenSSH 키, `authorized_keys`. 키 내용은 출력하지 않습니다.
+
+![pqc scan 출력](docs/images/scan.png)
 
 테스트 코드와 테스트용 파일(`test/`, `tests/`, `__tests__/`, `src/test/`, `testdata/`, `*_test.go`, `*.spec.ts`, `test_*.py` 등)은 기본적으로 건너뛰고, 몇 개를 건너뛰었는지 요약에 표시합니다. 함께 검사하려면 `--include-tests`를 쓰세요.
 
@@ -96,11 +115,11 @@ CLI를 직접 쓸 수도 있습니다. `pqc scan . --format sarif > pqc.sarif`�
 ## 2. 점검: `pqc tls`
 
 ```sh
-$ pqc tls cloudflare.com github.com
-Summary:
-  cloudflare.com:443   TLS 1.3  X25519MLKEM768   ✓ PQC
-  github.com:443       TLS 1.3  X25519           ✗ not PQC
+pqc tls cloudflare.com github.com
+pqc tls internal.example:8443 --min-severity high
 ```
+
+![pqc tls 출력](docs/images/tls.png)
 
 키교환 방식, TLS 버전, 인증서 알고리즘과 만료일(NIST IR 8547 초안의 2030/2035 기준)을 함께 보여줍니다.
 
@@ -150,6 +169,8 @@ pqc fix --check .                       # CI: 고칠 것이 있으면 종료코�
 +		CurvePreferences: []tls.CurveID{tls.X25519MLKEM768, tls.X25519, tls.CurveP256},
 +		MaxVersion:       tls.VersionTLS13,
 ```
+
+![pqc fix 출력](docs/images/fix.png)
 
 | 대상 | 변경 내용 |
 |---|---|
@@ -218,10 +239,20 @@ vk, _ = hybrid.ParseVerifyingKey(pemBytes)
 | 검증 키 | 1,990 바이트 |
 | 서명 | 3,379 바이트 |
 
+## 실제 코드로 검증
+
+오픈소스 프로젝트 10개로 검사 규칙을 다듬었습니다: caddy, vault, gitea(Go), jjwt(Java), jose, node-jsonwebtoken(JS/TS), pyjwt, paramiko(Python), h5bp server-configs-nginx, nginx-proxy.
+
+- HIGH+MEDIUM 결과가 338건에서 201건으로 줄었고, 전에는 놓치던 사용처는 새로 찾습니다. 원래 결과의 43%가 테스트 코드였으며, 지금은 기본으로 제외합니다.
+- 운영 코드에서 확인된 결과로는 RSA-OAEP·PKCS#1 v1.5 암호화, curve25519 키 합의, PQC 그룹 없이 TLS 1.2로 고정된 nginx 설정 등이 있습니다.
+- nginx 설정에 대해 `pqc fix`가 만든 패치는 `git apply`로 그대로 적용됐습니다.
+- `hybrid`의 파서와 `Open`, `Verify`, `Decapsulate`는 퍼징 테스트를 거쳤고, 조작된 암호문이나 서명이 통과한 경우는 없었습니다.
+
 ## 한계
 
 - 패턴 분석(Go 이외 언어)은 오탐·미탐이 있을 수 있습니다. 결과는 **전환 대상 목록(인벤토리)의 출발점**으로 쓰세요.
 - 바이너리, 컨테이너 이미지, HSM·클라우드 KMS 안의 키는 아직 검사하지 않습니다.
+- 테스트 폴더는 기본으로 건너뛰므로, `tests/` 아래에 실제 키나 인증서가 있다면 `--include-tests`를 주어야 찾습니다.
 
 ## 로드맵
 
@@ -230,7 +261,8 @@ vk, _ = hybrid.ParseVerifyingKey(pemBytes)
 3. ✅ 하이브리드 PQC 라이브러리 (`hybrid`, `pqctls`)
 4. ✅ 자동 수정 (`fix`: Go TLS 설정, GODEBUG, nginx, sshd)
 5. ✅ SARIF 출력, GitHub Action, KpqC 안내
-6. ⬜ AST 분석 언어 확대(Java, Python), 컨테이너 이미지 검사
+6. ✅ Homebrew, Docker 이미지, 릴리스 자동화
+7. ⬜ AST 분석 언어 확대(Java, Python), 컨테이너 이미지 검사
 
 ## 라이선스
 
