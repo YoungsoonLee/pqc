@@ -61,6 +61,7 @@ pqc scan .                      # 현재 폴더 전체
 pqc scan ./backend ./infra      # 여러 경로
 pqc scan . --min-severity high  # HIGH만 보기
 pqc scan . --format json        # 다른 도구에서 쓰기
+pqc scan . --exclude examples,'*.pb.go'   # 이름이나 경로(internal/gen/*)로 제외
 ```
 
 검사 대상:
@@ -71,9 +72,88 @@ pqc scan . --format json        # 다른 도구에서 쓰기
 - **설정**: nginx(`ssl_protocols`, `ssl_ecdh_curve`), OpenSSH(`KexAlgorithms`), Dockerfile·스크립트의 `openssl`/`ssh-keygen`, `GODEBUG=tlsmlkem=0`
 - **인증서·키**: PEM/DER 인증서, 개인키·공개키, OpenSSH 키, `authorized_keys`. 키 내용은 출력하지 않습니다.
 
-![pqc scan 출력](docs/images/scan.png)
-
 테스트 코드와 테스트용 파일(`test/`, `tests/`, `__tests__/`, `src/test/`, `testdata/`, `*_test.go`, `*.spec.ts`, `test_*.py` 등)은 기본적으로 건너뛰고, 몇 개를 건너뛰었는지 요약에 표시합니다. 함께 검사하려면 `--include-tests`를 쓰세요.
+
+### 예제
+
+[`examples/vulnerable-app`](examples/vulnerable-app)은 직접 실행해 볼 수 있도록 일부러 취약하게 만든 작은 프로젝트입니다(Go, Python, nginx). 아래는 실제 출력입니다.
+
+```console
+$ pqc scan examples/vulnerable-app
+PQC migration report
+────────────────────────────────────────────────────────────
+HIGH   TLS version            examples/vulnerable-app/deploy/nginx.conf:3
+       nginx ssl_protocols lacks TLSv1.3, so PQC key exchange cannot be used. [fix 1]
+       └ ssl_protocols TLSv1.2;
+HIGH   TLS groups             examples/vulnerable-app/deploy/nginx.conf:4
+       nginx ssl_ecdh_curve has no PQC hybrid group. [fix 2]
+       └ ssl_ecdh_curve X25519:prime256v1;
+HIGH   TLS version            examples/vulnerable-app/server/tls.go:8
+       tls.Config.MaxVersion is below TLS 1.3, so the PQC hybrid key exchange cannot be used. [fix 1]
+       └ MaxVersion: tls.VersionTLS12
+HIGH   TLS groups             examples/vulnerable-app/server/tls.go:9
+       tls.Config.CurvePreferences has no PQC hybrid group, so quantum-resistant key exchange is disabled. [fix 3]
+       └ CurvePreferences: [X25519, CurveP256]
+HIGH   RSA                    examples/vulnerable-app/server/token.go:11
+       RSA public-key encryption: ciphertext stored today can be decrypted by a future quantum computer (HNDL). [fix 4]
+       └ rsa.EncryptOAEP
+MEDIUM ECC                    examples/vulnerable-app/billing/crypto.py:4
+       Elliptic-curve key generation. [fix 5]
+       └ return ec.generate_private_key(ec.SECP256R1())
+MEDIUM RSA                    examples/vulnerable-app/server/token.go:15
+       RSA signature: forgeable by a quantum computer (Shor). [fix 6]
+       └ rsa.SignPKCS1v15
+────────────────────────────────────────────────────────────
+How to fix
+[1] Hybrid PQC key exchange only works with TLS 1.3. Enable TLS 1.3.
+[2] With OpenSSL 3.5+, put X25519MLKEM768 first, e.g. `ssl_ecdh_curve X25519MLKEM768:X25519:prime256v1;`.
+[3] Put tls.X25519MLKEM768 first in CurvePreferences, or remove CurvePreferences to use the Go default (which includes the PQC hybrid).
+[4] Replace RSA public-key encryption with KEM+DEM: encapsulate a key with (hybrid) ML-KEM and encrypt the data with AES-256-GCM, e.g. HPKE or github.com/YoungsoonLee/pqc/hybrid Seal/Open.
+[5] Check what this key is used for (key exchange/encryption vs. signatures) and plan a move to ML-KEM or ML-DSA accordingly.
+[6] Plan a move to ML-DSA (FIPS 204, crypto/mldsa) or SLH-DSA (FIPS 205). If interoperability prevents a direct switch, use a hybrid (composite) signature: classical + ML-DSA, e.g. github.com/YoungsoonLee/pqc/hybrid Sign/Verify.
+────────────────────────────────────────────────────────────
+Total 7  HIGH 5  MEDIUM 2  LOW 0  INFO 0  OK 0
+Scanned 5 files (examples/vulnerable-app)
+Verdict: Act now: some data or traffic recorded today could be decrypted in the future (HNDL).
+```
+
+결과마다 심각도, 알고리즘, 위치, 문제가 되는 이유, 발견한 코드가 나옵니다. `[fix N]`은 목록 아래의 조치 방법 번호입니다. 먼저 처리할 것은 HIGH 5건입니다. 그중 4건은 `pqc fix`가 대신 고쳐 주는 TLS 설정이고, RSA 암호화는 코드를 고쳐야 합니다(아래 `hybrid` 라이브러리).
+
+<details>
+<summary>같은 결과를 JSON으로 (<code>--format json</code>, 결과 하나만 표시)</summary>
+
+```json
+{
+  "summary": {
+    "total": 7,
+    "counts": {
+      "high": 5,
+      "info": 0,
+      "low": 0,
+      "medium": 2,
+      "ok": 0
+    },
+    "verdict": "Act now: some data or traffic recorded today could be decrypted in the future (HNDL).",
+    "highest": "high"
+  },
+  "findings": [
+    {
+      "severity": "high",
+      "category": "encryption",
+      "algorithm": "RSA",
+      "file": "examples/vulnerable-app/server/token.go",
+      "line": 11,
+      "snippet": "rsa.EncryptOAEP",
+      "message": "RSA public-key encryption: ciphertext stored today can be decrypted by a future quantum computer (HNDL).",
+      "fix": "Replace RSA public-key encryption with KEM+DEM: encapsulate a key with (hybrid) ML-KEM and encrypt the data with AES-256-GCM, e.g. HPKE or github.com/YoungsoonLee/pqc/hybrid Seal/Open.",
+      "source": "go-ast"
+    }
+  ],
+  "files_scanned": 5
+}
+```
+
+</details>
 
 심각도 기준:
 
@@ -103,6 +183,7 @@ jobs:
       - uses: YoungsoonLee/pqc@v0.3.1
         with:
           fail-on: high        # 선택: HIGH가 있으면 작업 실패
+          # exclude: examples  # 선택: 제외할 경로, 쉼표로 구분
           # kpqc: "true"       # 선택: 한국형 KpqC 알고리즘 안내 추가
 ```
 
@@ -160,14 +241,31 @@ pqc fix --write .                       # 파일에 바로 적용
 pqc fix --check .                       # CI: 고칠 것이 있으면 종료코드 1
 ```
 
+예제 프로젝트의 실제 출력입니다(`pqc fix examples/vulnerable-app`, diff 부분만):
+
 ```diff
---- a/server/tls.go
-+++ b/server/tls.go
-@@ -25,7 +25,7 @@
--		CurvePreferences: []tls.CurveID{tls.X25519, tls.CurveP256},
+--- a/examples/vulnerable-app/deploy/nginx.conf
++++ b/examples/vulnerable-app/deploy/nginx.conf
+@@ -1,5 +1,5 @@
+ server {
+     listen 443 ssl;
+-    ssl_protocols TLSv1.2;
+-    ssl_ecdh_curve X25519:prime256v1;
++    ssl_protocols TLSv1.2 TLSv1.3;
++    ssl_ecdh_curve X25519MLKEM768:X25519:prime256v1;
+ }
+--- a/examples/vulnerable-app/server/tls.go
++++ b/examples/vulnerable-app/server/tls.go
+@@ -5,7 +5,7 @@
+ func TLSConfig() *tls.Config {
+ 	return &tls.Config{
+ 		MinVersion:       tls.VersionTLS12,
 -		MaxVersion:       tls.VersionTLS12,
-+		CurvePreferences: []tls.CurveID{tls.X25519MLKEM768, tls.X25519, tls.CurveP256},
+-		CurvePreferences: []tls.CurveID{tls.X25519, tls.CurveP256},
 +		MaxVersion:       tls.VersionTLS13,
++		CurvePreferences: []tls.CurveID{tls.X25519MLKEM768, tls.X25519, tls.CurveP256},
+ 	}
+ }
 ```
 
 ![pqc fix 출력](docs/images/fix.png)

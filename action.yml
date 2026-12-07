@@ -9,6 +9,9 @@ inputs:
   path:
     description: "Path to scan, relative to the repository root."
     default: "."
+  exclude:
+    description: "Files or directories to skip, comma-separated: names (examples, *.pb.go) or paths (internal/gen/*)."
+    default: ""
   fail-on:
     description: "Fail the job if any finding is at or above this severity (high, medium, low). Empty means never fail."
     default: ""
@@ -50,9 +53,11 @@ runs:
         SCAN_PATH: ${{ inputs.path }}
         MIN_SEVERITY: ${{ inputs.min-severity }}
         KPQC: ${{ inputs.kpqc }}
+        EXCLUDE: ${{ inputs.exclude }}
       run: |
         args=(scan "$SCAN_PATH" --min-severity "$MIN_SEVERITY" --no-color)
         if [ "$KPQC" = "true" ]; then args+=(--kpqc); fi
+        if [ -n "$EXCLUDE" ]; then args+=(--exclude "$EXCLUDE"); fi
         # Human-readable report in the job log.
         "$RUNNER_TEMP/pqc" "${args[@]}"
         sarif="$RUNNER_TEMP/pqc.sarif"
@@ -72,8 +77,11 @@ runs:
       env:
         SCAN_PATH: ${{ inputs.path }}
         FAIL_ON: ${{ inputs.fail-on }}
+        EXCLUDE: ${{ inputs.exclude }}
       run: |
-        if ! "$RUNNER_TEMP/pqc" scan "$SCAN_PATH" --fail-on "$FAIL_ON" --format json > /dev/null; then
+        args=(scan "$SCAN_PATH" --fail-on "$FAIL_ON" --format json)
+        if [ -n "$EXCLUDE" ]; then args+=(--exclude "$EXCLUDE"); fi
+        if ! "$RUNNER_TEMP/pqc" "${args[@]}" > /dev/null; then
           echo "::error::pqc found findings at or above '$FAIL_ON'. See the report above or the code scanning tab."
           exit 1
         fi

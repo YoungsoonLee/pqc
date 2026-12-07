@@ -336,3 +336,58 @@ func TestCertificateEdgeCases(t *testing.T) {
 		}
 	}
 }
+
+func TestExclude(t *testing.T) {
+	for _, tc := range []struct {
+		path     string
+		patterns []string
+		want     bool
+	}{
+		{"examples", []string{"examples"}, true},
+		{"./examples", []string{"examples/"}, true},
+		{"src/examples", []string{"examples"}, true},
+		{"api/v1/x.pb.go", []string{"*.pb.go"}, true},
+		{"internal/gen/a.go", []string{"internal/gen/*"}, true},
+		{"internal/gen", []string{"./internal/gen"}, true},
+		{"internal/genx/a.go", []string{"internal/gen/*"}, false},
+		{"server/tls.go", []string{"examples", ""}, false},
+	} {
+		if got := Excluded(tc.path, tc.patterns); got != tc.want {
+			t.Errorf("Excluded(%q, %q) = %v, want %v", tc.path, tc.patterns, got, tc.want)
+		}
+	}
+
+	dir := t.TempDir()
+	for name, body := range map[string]string{
+		"app/tls.go":           "package app\nimport \"crypto/rsa\"\nvar _ = rsa.EncryptPKCS1v15\n",
+		"examples/demo/key.go": "package demo\nimport \"crypto/rsa\"\nvar _ = rsa.EncryptPKCS1v15\n",
+		"gen/x.pb.go":          "package gen\nimport \"crypto/rsa\"\nvar _ = rsa.EncryptPKCS1v15\n",
+	} {
+		p := filepath.Join(dir, name)
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	res, err := Paths([]string{dir}, Options{Exclude: []string{"examples", "*.pb.go"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.FilesScanned != 1 || res.Skipped.Excluded != 2 {
+		t.Fatalf("scanned %d files, excluded %d; want 1 and 2", res.FilesScanned, res.Skipped.Excluded)
+	}
+}
+
+// The README shows the output for examples/vulnerable-app; keep them in sync.
+func TestReadmeExample(t *testing.T) {
+	res, err := Paths([]string{"../../examples/vulnerable-app"}, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := finding.Summarize(res.Findings)
+	if res.FilesScanned != 5 || s.Counts["high"] != 5 || s.Counts["medium"] != 2 || s.Total != 7 {
+		t.Fatalf("examples/vulnerable-app: %d files, %+v; README expects 5 files, 5 HIGH, 2 MEDIUM, 7 total (update the README if this changed on purpose)", res.FilesScanned, s)
+	}
+}

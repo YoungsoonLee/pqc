@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
+	"path"
 	"path/filepath"
 	"strings"
 
@@ -21,6 +22,9 @@ type Options struct {
 	IncludeTests bool
 	// MaxFileSize skips files larger than this many bytes (0 = 2 MiB).
 	MaxFileSize int64
+	// Exclude skips files and directories matching any of these patterns
+	// (see Excluded).
+	Exclude []string
 }
 
 // Result is the outcome of a scan.
@@ -36,6 +40,29 @@ type Result struct {
 type WalkStats struct {
 	TestDirs  int `json:"test_dirs"`
 	TestFiles int `json:"test_files"`
+	// Excluded counts directories and files matched by Options.Exclude.
+	Excluded int `json:"excluded"`
+}
+
+// Excluded reports whether a path matches one of the patterns. A pattern
+// (path.Match syntax) matches either the base name ("examples", "*.pb.go")
+// or the whole slash-separated path as displayed ("internal/gen/*").
+func Excluded(display string, patterns []string) bool {
+	display = strings.TrimPrefix(display, "./")
+	base := path.Base(display)
+	for _, p := range patterns {
+		p = strings.TrimSuffix(strings.TrimPrefix(filepath.ToSlash(p), "./"), "/")
+		if p == "" {
+			continue
+		}
+		if ok, _ := path.Match(p, base); ok {
+			return true
+		}
+		if ok, _ := path.Match(p, display); ok {
+			return true
+		}
+	}
+	return false
 }
 
 // Test directory names used across ecosystems (Go, Java/Maven, JS, Python, Ruby).
@@ -133,9 +160,14 @@ func Walk(paths []string, opts Options, fn func(path, display string), onErr fun
 				return nil
 			}
 			name := d.Name()
+			display := filepath.ToSlash(filepath.Clean(path))
 			if d.IsDir() {
 				if path == root {
 					return nil
+				}
+				if Excluded(display, opts.Exclude) {
+					stats.Excluded++
+					return filepath.SkipDir
 				}
 				if skipDirs[name] || (strings.HasPrefix(name, ".") && name != ".") {
 					return filepath.SkipDir
@@ -152,13 +184,17 @@ func Walk(paths []string, opts Options, fn func(path, display string), onErr fun
 			if !d.Type().IsRegular() {
 				return nil
 			}
+			if Excluded(display, opts.Exclude) {
+				stats.Excluded++
+				return nil
+			}
 			if !opts.IncludeTests && IsTestFile(name) {
 				stats.TestFiles++
 				return nil
 			}
 			// Show the path as given (relative to the working directory when the
 			// root is relative), so it is clickable and valid in SARIF.
-			fn(path, filepath.ToSlash(filepath.Clean(path)))
+			fn(path, display)
 			return nil
 		})
 		if err != nil {

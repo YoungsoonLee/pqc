@@ -185,6 +185,30 @@ func (o *outputFlags) render(w io.Writer, title string, fs []finding.Finding, te
 	return exitOK, nil
 }
 
+// count formats n with the singular or plural noun.
+func count(n int, one, many string) string {
+	if n == 1 {
+		return "1 " + one
+	}
+	return fmt.Sprintf("%d %s", n, many)
+}
+
+const excludeHelp = "skip files and directories matching a pattern: a name (examples, *.pb.go) or a path (internal/gen/*); repeat or separate with commas"
+
+// patternList is a repeatable, comma-separated flag value.
+type patternList []string
+
+func (p *patternList) String() string { return strings.Join(*p, ",") }
+
+func (p *patternList) Set(v string) error {
+	for s := range strings.SplitSeq(v, ",") {
+		if s = strings.TrimSpace(s); s != "" {
+			*p = append(*p, s)
+		}
+	}
+	return nil
+}
+
 func runScan(args []string, stdout, stderr io.Writer) (int, error) {
 	fs := flag.NewFlagSet("pqc scan", flag.ContinueOnError)
 	fs.SetOutput(stderr)
@@ -193,6 +217,7 @@ func runScan(args []string, stdout, stderr io.Writer) (int, error) {
 	var opts scan.Options
 	fs.BoolVar(&opts.IncludeVendor, "include-vendor", false, "also scan vendor/ and node_modules/")
 	fs.BoolVar(&opts.IncludeTests, "include-tests", false, "also scan test code and fixtures (test/, tests/, __tests__/, src/test/, testdata/, *_test.go, *.spec.ts, test_*.py, ...)")
+	fs.Var((*patternList)(&opts.Exclude), "exclude", excludeHelp)
 	fs.Usage = func() {
 		fmt.Fprintln(stderr, `Usage: pqc scan [flags] [path...]
 
@@ -215,7 +240,10 @@ Flags:`)
 	}
 	extra := []string{fmt.Sprintf("Scanned %d files (%s)", res.FilesScanned, strings.Join(paths, ", "))}
 	if sk := res.Skipped; sk.TestDirs+sk.TestFiles > 0 {
-		extra = append(extra, fmt.Sprintf("Skipped test code: %d directories, %d files (use --include-tests to scan them)", sk.TestDirs, sk.TestFiles))
+		extra = append(extra, fmt.Sprintf("Skipped test code: %s, %s (use --include-tests to scan them)", count(sk.TestDirs, "directory", "directories"), count(sk.TestFiles, "file", "files")))
+	}
+	if n := res.Skipped.Excluded; n > 0 {
+		extra = append(extra, fmt.Sprintf("Excluded: %s (--exclude)", count(n, "path", "paths")))
 	}
 	if len(res.Errors) > 0 {
 		extra = append(extra, fmt.Sprintf("%d files could not be read or parsed (see --format json)", len(res.Errors)))
@@ -234,6 +262,7 @@ func runFix(args []string, stdout, stderr io.Writer) (int, error) {
 	var opts scan.Options
 	fs.BoolVar(&opts.IncludeVendor, "include-vendor", false, "also look in vendor/ and node_modules/")
 	fs.BoolVar(&opts.IncludeTests, "include-tests", false, "also look in test code and fixtures")
+	fs.Var((*patternList)(&opts.Exclude), "exclude", excludeHelp)
 	fs.Usage = func() {
 		fmt.Fprintln(stderr, `Usage: pqc fix [flags] [path...]
 

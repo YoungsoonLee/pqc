@@ -31,6 +31,7 @@ jobs:
       - uses: ./
         with:
           kpqc: "true"
+          exclude: examples  # deliberately vulnerable demo code
 
   # Build the image (without pushing) so Dockerfile problems show up before a release.
   docker:

@@ -59,6 +59,7 @@ pqc scan .                      # whole current directory
 pqc scan ./backend ./infra      # several paths
 pqc scan . --min-severity high  # HIGH only
 pqc scan . --format json        # for other tools
+pqc scan . --exclude examples,'*.pb.go'   # skip by name or path (internal/gen/*)
 ```
 
 What it checks:
@@ -69,9 +70,88 @@ What it checks:
 - **Configs**: nginx (`ssl_protocols`, `ssl_ecdh_curve`), OpenSSH (`KexAlgorithms`), `openssl`/`ssh-keygen` in Dockerfiles and scripts, `GODEBUG=tlsmlkem=0`
 - **Certificates and keys**: PEM/DER certificates, private/public keys, OpenSSH keys, `authorized_keys`. Key material is never printed.
 
-![pqc scan output](docs/images/scan.png)
-
 Test code and fixtures (`test/`, `tests/`, `__tests__/`, `src/test/`, `testdata/`, `*_test.go`, `*.spec.ts`, `test_*.py`, ...) are skipped by default; the summary says how many. Use `--include-tests` to scan them too.
+
+### Example
+
+[`examples/vulnerable-app`](examples/vulnerable-app) is a small, deliberately vulnerable project (Go, Python, nginx) you can try this on. This is the real output:
+
+```console
+$ pqc scan examples/vulnerable-app
+PQC migration report
+────────────────────────────────────────────────────────────
+HIGH   TLS version            examples/vulnerable-app/deploy/nginx.conf:3
+       nginx ssl_protocols lacks TLSv1.3, so PQC key exchange cannot be used. [fix 1]
+       └ ssl_protocols TLSv1.2;
+HIGH   TLS groups             examples/vulnerable-app/deploy/nginx.conf:4
+       nginx ssl_ecdh_curve has no PQC hybrid group. [fix 2]
+       └ ssl_ecdh_curve X25519:prime256v1;
+HIGH   TLS version            examples/vulnerable-app/server/tls.go:8
+       tls.Config.MaxVersion is below TLS 1.3, so the PQC hybrid key exchange cannot be used. [fix 1]
+       └ MaxVersion: tls.VersionTLS12
+HIGH   TLS groups             examples/vulnerable-app/server/tls.go:9
+       tls.Config.CurvePreferences has no PQC hybrid group, so quantum-resistant key exchange is disabled. [fix 3]
+       └ CurvePreferences: [X25519, CurveP256]
+HIGH   RSA                    examples/vulnerable-app/server/token.go:11
+       RSA public-key encryption: ciphertext stored today can be decrypted by a future quantum computer (HNDL). [fix 4]
+       └ rsa.EncryptOAEP
+MEDIUM ECC                    examples/vulnerable-app/billing/crypto.py:4
+       Elliptic-curve key generation. [fix 5]
+       └ return ec.generate_private_key(ec.SECP256R1())
+MEDIUM RSA                    examples/vulnerable-app/server/token.go:15
+       RSA signature: forgeable by a quantum computer (Shor). [fix 6]
+       └ rsa.SignPKCS1v15
+────────────────────────────────────────────────────────────
+How to fix
+[1] Hybrid PQC key exchange only works with TLS 1.3. Enable TLS 1.3.
+[2] With OpenSSL 3.5+, put X25519MLKEM768 first, e.g. `ssl_ecdh_curve X25519MLKEM768:X25519:prime256v1;`.
+[3] Put tls.X25519MLKEM768 first in CurvePreferences, or remove CurvePreferences to use the Go default (which includes the PQC hybrid).
+[4] Replace RSA public-key encryption with KEM+DEM: encapsulate a key with (hybrid) ML-KEM and encrypt the data with AES-256-GCM, e.g. HPKE or github.com/YoungsoonLee/pqc/hybrid Seal/Open.
+[5] Check what this key is used for (key exchange/encryption vs. signatures) and plan a move to ML-KEM or ML-DSA accordingly.
+[6] Plan a move to ML-DSA (FIPS 204, crypto/mldsa) or SLH-DSA (FIPS 205). If interoperability prevents a direct switch, use a hybrid (composite) signature: classical + ML-DSA, e.g. github.com/YoungsoonLee/pqc/hybrid Sign/Verify.
+────────────────────────────────────────────────────────────
+Total 7  HIGH 5  MEDIUM 2  LOW 0  INFO 0  OK 0
+Scanned 5 files (examples/vulnerable-app)
+Verdict: Act now: some data or traffic recorded today could be decrypted in the future (HNDL).
+```
+
+Each finding shows the severity, the algorithm, where it is, why it matters and the code it found; `[fix N]` points to the advice below the list. The five HIGH findings are what to do first: four are TLS settings that `pqc fix` can change for you, and the RSA encryption needs a code change (the `hybrid` library below).
+
+<details>
+<summary>The same scan as JSON (<code>--format json</code>, one finding shown)</summary>
+
+```json
+{
+  "summary": {
+    "total": 7,
+    "counts": {
+      "high": 5,
+      "info": 0,
+      "low": 0,
+      "medium": 2,
+      "ok": 0
+    },
+    "verdict": "Act now: some data or traffic recorded today could be decrypted in the future (HNDL).",
+    "highest": "high"
+  },
+  "findings": [
+    {
+      "severity": "high",
+      "category": "encryption",
+      "algorithm": "RSA",
+      "file": "examples/vulnerable-app/server/token.go",
+      "line": 11,
+      "snippet": "rsa.EncryptOAEP",
+      "message": "RSA public-key encryption: ciphertext stored today can be decrypted by a future quantum computer (HNDL).",
+      "fix": "Replace RSA public-key encryption with KEM+DEM: encapsulate a key with (hybrid) ML-KEM and encrypt the data with AES-256-GCM, e.g. HPKE or github.com/YoungsoonLee/pqc/hybrid Seal/Open.",
+      "source": "go-ast"
+    }
+  ],
+  "files_scanned": 5
+}
+```
+
+</details>
 
 Severity:
 
@@ -101,6 +181,7 @@ jobs:
       - uses: YoungsoonLee/pqc@v0.3.1
         with:
           fail-on: high        # optional: fail the job on HIGH findings
+          # exclude: examples  # optional: skip paths, comma-separated
           # kpqc: "true"       # optional: add Korean KpqC algorithm advice
 ```
 
@@ -158,14 +239,31 @@ pqc fix --write .                       # apply directly
 pqc fix --check .                       # CI: exit 1 if a fix is available
 ```
 
+Real output for the example project (`pqc fix examples/vulnerable-app`, diff only):
+
 ```diff
---- a/server/tls.go
-+++ b/server/tls.go
-@@ -25,7 +25,7 @@
--		CurvePreferences: []tls.CurveID{tls.X25519, tls.CurveP256},
+--- a/examples/vulnerable-app/deploy/nginx.conf
++++ b/examples/vulnerable-app/deploy/nginx.conf
+@@ -1,5 +1,5 @@
+ server {
+     listen 443 ssl;
+-    ssl_protocols TLSv1.2;
+-    ssl_ecdh_curve X25519:prime256v1;
++    ssl_protocols TLSv1.2 TLSv1.3;
++    ssl_ecdh_curve X25519MLKEM768:X25519:prime256v1;
+ }
+--- a/examples/vulnerable-app/server/tls.go
++++ b/examples/vulnerable-app/server/tls.go
+@@ -5,7 +5,7 @@
+ func TLSConfig() *tls.Config {
+ 	return &tls.Config{
+ 		MinVersion:       tls.VersionTLS12,
 -		MaxVersion:       tls.VersionTLS12,
-+		CurvePreferences: []tls.CurveID{tls.X25519MLKEM768, tls.X25519, tls.CurveP256},
+-		CurvePreferences: []tls.CurveID{tls.X25519, tls.CurveP256},
 +		MaxVersion:       tls.VersionTLS13,
++		CurvePreferences: []tls.CurveID{tls.X25519MLKEM768, tls.X25519, tls.CurveP256},
+ 	}
+ }
 ```
 
 ![pqc fix output](docs/images/fix.png)
