@@ -2,10 +2,14 @@ package scan
 
 import (
 	"bytes"
+	"crypto/dsa"
+	"crypto/ecdh"
 	"crypto/ecdsa"
 	"crypto/ed25519"
 	"crypto/rsa"
 	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/asn1"
 	"encoding/pem"
 	"fmt"
 	"os"
@@ -61,10 +65,17 @@ func inspectCertData(data []byte, display string) []finding.Finding {
 		case "CERTIFICATE":
 			if cert, err := x509.ParseCertificate(block.Bytes); err == nil {
 				out = append(out, CertFinding(cert, display, "", "cert"))
+			} else {
+				out = append(out, finding.Finding{
+					Severity: finding.Info, Category: finding.Certificate, Algorithm: "unknown",
+					File: display, Message: "Certificate could not be parsed: " + err.Error(), Source: "cert",
+				})
 			}
 		case "PRIVATE KEY":
 			if k, err := x509.ParsePKCS8PrivateKey(block.Bytes); err == nil {
 				out = append(out, keyFinding(describeKey(k), display, true))
+			} else {
+				out = append(out, keyFinding(keyAlgoFromDER(block.Bytes, true), display, true))
 			}
 		case "RSA PRIVATE KEY":
 			if k, err := x509.ParsePKCS1PrivateKey(block.Bytes); err == nil {
@@ -85,6 +96,8 @@ func inspectCertData(data []byte, display string) []finding.Finding {
 		case "PUBLIC KEY":
 			if k, err := x509.ParsePKIXPublicKey(block.Bytes); err == nil {
 				out = append(out, keyFinding(describeKey(k), display, false))
+			} else {
+				out = append(out, keyFinding(keyAlgoFromDER(block.Bytes, false), display, false))
 			}
 		case "RSA PUBLIC KEY":
 			out = append(out, keyFinding("RSA", display, false))
@@ -159,6 +172,12 @@ func describeKey(k any) string {
 		return "ECDSA " + k.Curve.Params().Name
 	case ed25519.PrivateKey, ed25519.PublicKey:
 		return "Ed25519"
+	case *dsa.PrivateKey, *dsa.PublicKey:
+		return "DSA"
+	case *ecdh.PrivateKey:
+		return "ECDH " + fmt.Sprint(k.Curve())
+	case *ecdh.PublicKey:
+		return "ECDH " + fmt.Sprint(k.Curve())
 	}
 	name := fmt.Sprintf("%T", k)
 	if strings.Contains(strings.ToLower(name), "mldsa") {
@@ -221,6 +240,17 @@ func CertFinding(cert *x509.Certificate, file, target, source string) finding.Fi
 		f.Message = "Certificate uses a quantum-resistant signature (ML-DSA)."
 		return f
 	}
+	if strings.HasPrefix(algo, "unknown") {
+		f.Severity = finding.Info
+		f.Message = "Certificate public key algorithm is not recognized (" + algo + "). Check it manually."
+		return f
+	}
+	if cert.NotAfter.Before(time.Now()) {
+		f.Severity = finding.Low
+		f.Message = fmt.Sprintf("Certificate public key %s: not quantum-resistant, but the certificate already expired (likely a test fixture or leftover).", algo)
+		f.Fix = "Remove the certificate if it is unused."
+		return f
+	}
 	f.Severity = finding.Medium
 	f.Fix = fixCert
 	f.Message = fmt.Sprintf("Certificate public key %s: not quantum-resistant.", algo)
@@ -238,8 +268,68 @@ func certKeyDesc(cert *x509.Certificate) string {
 	switch cert.PublicKeyAlgorithm {
 	case x509.MLDSA:
 		return "ML-DSA"
-	case x509.RSA, x509.ECDSA, x509.Ed25519:
-		return describeKey(cert.PublicKey)
+	case x509.RSA, x509.ECDSA, x509.Ed25519, x509.DSA:
+		if cert.PublicKey != nil {
+			return describeKey(cert.PublicKey)
+		}
 	}
-	return cert.PublicKeyAlgorithm.String()
+	// crypto/x509 does not parse every key type (e.g. RSA-PSS, Ed448, X25519);
+	// name it from the SubjectPublicKeyInfo algorithm OID instead.
+	var spki struct {
+		Algorithm pkix.AlgorithmIdentifier
+		PublicKey asn1.BitString
+	}
+	if _, err := asn1.Unmarshal(cert.RawSubjectPublicKeyInfo, &spki); err == nil {
+		return oidName(spki.Algorithm.Algorithm)
+	}
+	return "unknown"
+}
+
+// Public-key algorithm OIDs that crypto/x509 may not parse.
+var keyOIDs = map[string]string{
+	"1.2.840.113549.1.1.1":    "RSA",
+	"1.2.840.113549.1.1.10":   "RSA-PSS",
+	"1.2.840.10045.2.1":       "ECDSA",
+	"1.2.840.10040.4.1":       "DSA",
+	"1.3.101.110":             "X25519",
+	"1.3.101.111":             "X448",
+	"1.3.101.112":             "Ed25519",
+	"1.3.101.113":             "Ed448",
+	"2.16.840.1.101.3.4.3.17": "ML-DSA-44",
+	"2.16.840.1.101.3.4.3.18": "ML-DSA-65",
+	"2.16.840.1.101.3.4.3.19": "ML-DSA-87",
+	"2.16.840.1.101.3.4.4.1":  "ML-KEM-512",
+	"2.16.840.1.101.3.4.4.2":  "ML-KEM-768",
+	"2.16.840.1.101.3.4.4.3":  "ML-KEM-1024",
+}
+
+func oidName(oid asn1.ObjectIdentifier) string {
+	if n, ok := keyOIDs[oid.String()]; ok {
+		return n
+	}
+	return "unknown (OID " + oid.String() + ")"
+}
+
+// keyAlgoFromDER names the algorithm of a PKCS#8 private key or PKIX public
+// key that crypto/x509 could not parse.
+func keyAlgoFromDER(der []byte, private bool) string {
+	if private {
+		var pk struct {
+			Version   int
+			Algorithm pkix.AlgorithmIdentifier
+			Key       []byte
+		}
+		if _, err := asn1.Unmarshal(der, &pk); err == nil {
+			return oidName(pk.Algorithm.Algorithm)
+		}
+		return "unknown"
+	}
+	var spki struct {
+		Algorithm pkix.AlgorithmIdentifier
+		PublicKey asn1.BitString
+	}
+	if _, err := asn1.Unmarshal(der, &spki); err == nil {
+		return oidName(spki.Algorithm.Algorithm)
+	}
+	return "unknown"
 }

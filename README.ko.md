@@ -41,6 +41,8 @@ pqc scan . --format json        # 다른 도구에서 쓰기
 - **설정**: nginx(`ssl_protocols`, `ssl_ecdh_curve`), OpenSSH(`KexAlgorithms`), Dockerfile·스크립트의 `openssl`/`ssh-keygen`, `GODEBUG=tlsmlkem=0`
 - **인증서·키**: PEM/DER 인증서, 개인키·공개키, OpenSSH 키, `authorized_keys`. 키 내용은 출력하지 않습니다.
 
+테스트 코드와 테스트용 파일(`test/`, `tests/`, `__tests__/`, `src/test/`, `testdata/`, `*_test.go`, `*.spec.ts`, `test_*.py` 등)은 기본적으로 건너뛰고, 몇 개를 건너뛰었는지 요약에 표시합니다. 함께 검사하려면 `--include-tests`를 쓰세요.
+
 심각도 기준:
 
 | 심각도 | 의미 | 예 |

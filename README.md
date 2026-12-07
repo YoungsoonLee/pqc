@@ -39,6 +39,8 @@ What it checks:
 - **Configs**: nginx (`ssl_protocols`, `ssl_ecdh_curve`), OpenSSH (`KexAlgorithms`), `openssl`/`ssh-keygen` in Dockerfiles and scripts, `GODEBUG=tlsmlkem=0`
 - **Certificates and keys**: PEM/DER certificates, private/public keys, OpenSSH keys, `authorized_keys`. Key material is never printed.
 
+Test code and fixtures (`test/`, `tests/`, `__tests__/`, `src/test/`, `testdata/`, `*_test.go`, `*.spec.ts`, `test_*.py`, ...) are skipped by default; the summary says how many. Use `--include-tests` to scan them too.
+
 Severity:
 
 | Severity | Meaning | Examples |

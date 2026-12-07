@@ -17,7 +17,7 @@ import (
 type Options struct {
 	// IncludeVendor also scans vendor/ and node_modules/.
 	IncludeVendor bool
-	// IncludeTests also scans *_test.go and testdata/.
+	// IncludeTests also scans test code and fixtures (see IsTestDir, IsTestFile).
 	IncludeTests bool
 	// MaxFileSize skips files larger than this many bytes (0 = 2 MiB).
 	MaxFileSize int64
@@ -28,6 +28,62 @@ type Result struct {
 	Findings     []finding.Finding
 	FilesScanned int
 	Errors       []string // files that could not be read or parsed
+	// Skipped counts test directories and files left out (IncludeTests=false).
+	Skipped WalkStats
+}
+
+// WalkStats reports what Walk skipped.
+type WalkStats struct {
+	TestDirs  int `json:"test_dirs"`
+	TestFiles int `json:"test_files"`
+}
+
+// Test directory names used across ecosystems (Go, Java/Maven, JS, Python, Ruby).
+var testDirNames = map[string]bool{
+	"test": true, "tests": true, "testing": true, "testdata": true, "spec": true, "specs": true,
+	"__tests__": true, "__mocks__": true, "__fixtures__": true, "fixtures": true, "fixture": true,
+	"e2e": true, "mocks": true,
+}
+
+// IsTestDir reports whether a directory name looks like test code or fixtures,
+// e.g. "test", "__tests__", "test-fixtures", "integration_tests".
+func IsTestDir(name string) bool {
+	n := strings.ToLower(name)
+	if testDirNames[n] {
+		return true
+	}
+	for _, p := range []string{"test-", "test_", "tests-", "tests_"} {
+		if strings.HasPrefix(n, p) {
+			return true
+		}
+	}
+	for _, s := range []string{"-test", "_test", "-tests", "_tests", "-fixtures", "_fixtures"} {
+		if strings.HasSuffix(n, s) {
+			return true
+		}
+	}
+	return false
+}
+
+// IsTestFile reports whether a file name follows a test naming convention.
+func IsTestFile(name string) bool {
+	n := strings.ToLower(name)
+	ext := filepath.Ext(n)
+	stem := strings.TrimSuffix(n, ext)
+	switch ext {
+	case ".go":
+		return strings.HasSuffix(stem, "_test")
+	case ".py":
+		return strings.HasPrefix(stem, "test_") || strings.HasSuffix(stem, "_test") || stem == "conftest"
+	case ".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs":
+		return strings.HasSuffix(stem, ".test") || strings.HasSuffix(stem, ".spec")
+	case ".rb":
+		return strings.HasSuffix(stem, "_spec") || strings.HasSuffix(stem, "_test")
+	case ".java", ".kt", ".scala", ".groovy":
+		orig := strings.TrimSuffix(name, filepath.Ext(name)) // case-sensitive: FooTest, FooTests, FooIT
+		return strings.HasSuffix(orig, "Test") || strings.HasSuffix(orig, "Tests") || strings.HasSuffix(orig, "IT")
+	}
+	return false
 }
 
 var skipDirs = map[string]bool{
@@ -41,7 +97,7 @@ func Paths(paths []string, opts Options) (*Result, error) {
 		opts.MaxFileSize = 2 << 20
 	}
 	res := &Result{}
-	err := Walk(paths, opts, func(path, display string) {
+	stats, err := Walk(paths, opts, func(path, display string) {
 		scanFile(path, display, opts, res)
 	}, func(path string, err error) {
 		res.Errors = append(res.Errors, fmt.Sprintf("%s: %v", path, err))
@@ -49,21 +105,24 @@ func Paths(paths []string, opts Options) (*Result, error) {
 	if err != nil {
 		return nil, err
 	}
+	res.Skipped = stats
 	finding.Sort(res.Findings)
 	return res, nil
 }
 
 // Walk calls fn for every regular file under paths, skipping VCS, build and
-// hidden directories (and vendor/testdata unless opts says otherwise).
+// hidden directories, plus vendored and test code unless opts says otherwise.
+// A file named explicitly in paths is always visited.
 // display is the cleaned, slash-separated path shown to users. onErr receives unreadable entries.
-func Walk(paths []string, opts Options, fn func(path, display string), onErr func(path string, err error)) error {
+func Walk(paths []string, opts Options, fn func(path, display string), onErr func(path string, err error)) (WalkStats, error) {
+	var stats WalkStats
 	for _, root := range paths {
 		info, err := os.Stat(root)
 		if err != nil {
-			return err
+			return stats, err
 		}
 		if !info.IsDir() {
-			fn(root, filepath.ToSlash(root))
+			fn(root, filepath.ToSlash(filepath.Clean(root)))
 			continue
 		}
 		err = filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
@@ -84,12 +143,17 @@ func Walk(paths []string, opts Options, fn func(path, display string), onErr fun
 				if !opts.IncludeVendor && (name == "vendor" || name == "node_modules") {
 					return filepath.SkipDir
 				}
-				if !opts.IncludeTests && name == "testdata" {
+				if !opts.IncludeTests && IsTestDir(name) {
+					stats.TestDirs++
 					return filepath.SkipDir
 				}
 				return nil
 			}
 			if !d.Type().IsRegular() {
+				return nil
+			}
+			if !opts.IncludeTests && IsTestFile(name) {
+				stats.TestFiles++
 				return nil
 			}
 			// Show the path as given (relative to the working directory when the
@@ -98,10 +162,10 @@ func Walk(paths []string, opts Options, fn func(path, display string), onErr fun
 			return nil
 		})
 		if err != nil {
-			return err
+			return stats, err
 		}
 	}
-	return nil
+	return stats, nil
 }
 
 func scanFile(path, display string, opts Options, res *Result) {
@@ -109,9 +173,6 @@ func scanFile(path, display string, opts Options, res *Result) {
 	var scanner func(string, string) ([]finding.Finding, error)
 	switch {
 	case strings.HasSuffix(name, ".go"):
-		if !opts.IncludeTests && strings.HasSuffix(name, "_test.go") {
-			return
-		}
 		scanner = scanGoFile
 	case name == "go.mod":
 		scanner = scanGoMod

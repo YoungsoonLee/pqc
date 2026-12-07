@@ -26,6 +26,8 @@ var (
 	codeFiles   = []string{".java", ".kt", ".scala", ".groovy", ".py", ".js", ".mjs", ".cjs", ".ts", ".tsx", ".jsx", ".cs", ".rb", ".php", ".c", ".cc", ".cpp", ".h", ".hpp", ".rs", ".swift", ".sh", ".bash", ".zsh", ".ps1"}
 	configFiles = []string{".conf", ".cnf", ".cfg", ".ini", ".yaml", ".yml", ".toml", ".properties", ".env", ".json", "dockerfile", "makefile", ".sh", ".bash", ".zsh"}
 	nginxFiles  = []string{".conf", "nginx.conf"}
+	jsFiles     = []string{".js", ".mjs", ".cjs", ".ts", ".tsx", ".jsx"}
+	jvmFiles    = []string{".java", ".kt", ".scala", ".groovy"}
 	sshdFiles   = []string{"sshd_config", "ssh_config", ".conf"}
 )
 
@@ -49,15 +51,27 @@ var patterns = []pattern{
 	p(`Signature\.getInstance\(\s*"[A-Za-z0-9]*with(RSA|RSA/PSS)`, codeFiles, rsaSig),
 	p(`Signature\.getInstance\(\s*"[A-Za-z0-9]*with(ECDSA|DSA)`, codeFiles, ecSig),
 	p(`Signature\.getInstance\(\s*"(Ed25519|EdDSA|Ed448)"`, codeFiles, edSig),
+	// JCA algorithm names are unambiguous even when passed through variables
+	// or helper classes, so the string literals themselves are reported.
+	p(`"RSA/(ECB|NONE)/`, jvmFiles, rsaEnc),
+	p(`"[A-Za-z0-9-]+with(RSA|RSAandMGF1)(/PSS)?"|"RSASSA-PSS"`, jvmFiles, rsaSig),
+	p(`"[A-Za-z0-9-]+withECDSA"`, jvmFiles, ecSig),
+	// Only the JCA algorithm names: "X25519"/"Ed25519" alone are also curve
+	// identifiers (e.g. JWK "crv") and would be reported once per constant.
+	p(`"XDH"`, jvmFiles, withAlgo(ecdhKX, "XDH")),
+	p(`"EdDSA"`, jvmFiles, edSig),
 
 	// ---- Python (cryptography / PyCryptodome) ----
 	p(`\brsa\.generate_private_key\(`, codeFiles, rsaGen),
 	p(`\bec\.generate_private_key\(`, codeFiles, rule{finding.Medium, finding.KeyGeneration, "ECC", "Elliptic-curve key generation.", fixKeyGen}),
-	p(`\b(x25519|x448)\.X(25519|448)PrivateKey\.generate\(`, codeFiles, withAlgo(ecdhKX, "X25519/X448")),
+	p(`\bX(25519|448)PrivateKey\.(generate|from_private_bytes)\(`, codeFiles, withAlgo(ecdhKX, "X25519/X448")),
 	p(`\bec\.ECDH\(\)`, codeFiles, ecdhKX),
 	p(`\bdh\.generate_parameters\(`, codeFiles, withAlgo(ecdhKX, "DH")),
 	p(`\bpadding\.OAEP\(`, codeFiles, rsaEnc),
-	p(`\b(ed25519|ed448)\.Ed(25519|448)PrivateKey\.generate\(`, codeFiles, edSig),
+	p(`\bEd(25519|448)PrivateKey\.(generate|from_private_bytes)\(`, codeFiles, edSig),
+	p(`\bec\.ECDSA\(`, codeFiles, ecSig),
+	p(`\bpadding\.PSS\(`, codeFiles, rsaSig),
+	p(`\bpadding\.PKCS1v15\(`, codeFiles, rule{finding.Medium, finding.KeyGeneration, "RSA", "RSA with PKCS#1 v1.5 padding (signature or encryption).", fixKeyGen}),
 	p(`from\s+Crypto(dome)?\.PublicKey\s+import\s+.*\bRSA\b`, codeFiles, rule{finding.Medium, finding.KeyGeneration, "RSA", "PyCryptodome RSA in use.", fixKeyGen}),
 	p(`from\s+Crypto(dome)?\.PublicKey\s+import\s+.*\b(ECC|DSA)\b`, codeFiles, rule{finding.Medium, finding.KeyGeneration, "ECC/DSA", "PyCryptodome ECC/DSA in use.", fixKeyGen}),
 	p(`\bPKCS1_OAEP\.new\(|\bPKCS1_v1_5\.new\(`, codeFiles, rsaEnc),
@@ -68,6 +82,13 @@ var patterns = []pattern{
 	p(`generateKeyPair(Sync)?\(\s*['"](x25519|x448|dh)['"]`, codeFiles, withAlgo(ecdhKX, "X25519/DH")),
 	p(`\bcrypto\.(publicEncrypt|privateDecrypt)\(`, codeFiles, rsaEnc),
 	p(`\bcreateECDH\(|\bcreateDiffieHellman\(|\bdiffieHellman\(`, codeFiles, withAlgo(ecdhKX, "ECDH/DH")),
+
+	// ---- WebCrypto (browsers, Deno, Node) ----
+	p(`name:\s*['"]RSA-OAEP['"]`, jsFiles, rsaEnc),
+	p(`name:\s*['"](ECDH|X25519|X448)['"]`, jsFiles, withAlgo(ecdhKX, "ECDH/X25519 (WebCrypto)")),
+	p(`name:\s*['"](RSASSA-PKCS1-v1_5|RSA-PSS)['"]`, jsFiles, rsaSig),
+	p(`name:\s*['"]ECDSA['"]`, jsFiles, ecSig),
+	p(`name:\s*['"](Ed25519|Ed448)['"]`, jsFiles, edSig),
 
 	// ---- .NET ----
 	p(`\b(RSA\.Create|RSACryptoServiceProvider|RSACng)\b`, codeFiles, rule{finding.Medium, finding.KeyGeneration, "RSA", ".NET RSA in use.", fixKeyGen}),
@@ -136,6 +157,7 @@ func scanPatterns(path, display string) ([]finding.Finding, error) {
 	sc.Buffer(make([]byte, 64*1024), 1024*1024)
 	for line := 1; sc.Scan(); line++ {
 		text := sc.Text()
+		seen := map[string]bool{} // several patterns can match one line
 		for _, pt := range active {
 			if !pt.re.MatchString(text) {
 				continue
@@ -143,6 +165,11 @@ func scanPatterns(path, display string) ([]finding.Finding, error) {
 			if pt.unless != nil && pt.unless.MatchString(text) {
 				continue
 			}
+			key := string(pt.cat) + "/" + pt.algo
+			if seen[key] {
+				continue
+			}
+			seen[key] = true
 			out = append(out, finding.Finding{
 				Severity: pt.sev, Category: pt.cat, Algorithm: pt.algo,
 				File: display, Line: line, Snippet: trimSnippet(text),
@@ -150,7 +177,38 @@ func scanPatterns(path, display string) ([]finding.Finding, error) {
 			})
 		}
 	}
-	return out, sc.Err()
+	if err := sc.Err(); err != nil {
+		return out, err
+	}
+	return downgradeHybrid(out, path)
+}
+
+// pqcMarker finds post-quantum algorithm names in source code.
+var pqcMarker = regexp.MustCompile(`(?i)ml[-_]?kem|kyber|ml[-_]?dsa|dilithium|slh[-_]?dsa|sphincs|mlkem768x25519|sntrup761`)
+
+// downgradeHybrid lowers classical findings in a file that also uses a
+// post-quantum algorithm: such files usually implement a hybrid scheme
+// (e.g. paramiko's mlkem768x25519 key exchange). Config files are excluded,
+// because there the PQC name may sit next to an unrelated classical setting.
+func downgradeHybrid(fs []finding.Finding, path string) ([]finding.Finding, error) {
+	if len(fs) == 0 || !matchesFile(codeFiles, strings.ToLower(filepath.Base(path)), strings.ToLower(filepath.Ext(path))) {
+		return fs, nil
+	}
+	data, err := os.ReadFile(path)
+	if err != nil || !pqcMarker.Match(data) {
+		return fs, nil
+	}
+	for i, f := range fs {
+		switch f.Category {
+		case finding.Signature, finding.KeyExchange, finding.Encryption, finding.KeyGeneration:
+			if f.Severity > finding.Info {
+				fs[i].Severity = finding.Info
+				fs[i].Message += " The same file uses a post-quantum algorithm, so this is likely a hybrid construction."
+				fs[i].Fix = ""
+			}
+		}
+	}
+	return fs, nil
 }
 
 func trimSnippet(s string) string {

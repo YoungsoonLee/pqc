@@ -192,7 +192,7 @@ func runScan(args []string, stdout, stderr io.Writer) (int, error) {
 	out.register(fs, true)
 	var opts scan.Options
 	fs.BoolVar(&opts.IncludeVendor, "include-vendor", false, "also scan vendor/ and node_modules/")
-	fs.BoolVar(&opts.IncludeTests, "include-tests", false, "also scan *_test.go and testdata/")
+	fs.BoolVar(&opts.IncludeTests, "include-tests", false, "also scan test code and fixtures (test/, tests/, __tests__/, src/test/, testdata/, *_test.go, *.spec.ts, test_*.py, ...)")
 	fs.Usage = func() {
 		fmt.Fprintln(stderr, `Usage: pqc scan [flags] [path...]
 
@@ -214,11 +214,14 @@ Flags:`)
 		return exitError, err
 	}
 	extra := []string{fmt.Sprintf("Scanned %d files (%s)", res.FilesScanned, strings.Join(paths, ", "))}
+	if sk := res.Skipped; sk.TestDirs+sk.TestFiles > 0 {
+		extra = append(extra, fmt.Sprintf("Skipped test code: %d directories, %d files (use --include-tests to scan them)", sk.TestDirs, sk.TestFiles))
+	}
 	if len(res.Errors) > 0 {
 		extra = append(extra, fmt.Sprintf("%d files could not be read or parsed (see --format json)", len(res.Errors)))
 	}
 	return out.render(stdout, "PQC migration report", res.Findings, extra, map[string]any{
-		"files_scanned": res.FilesScanned, "errors": res.Errors, "paths": paths,
+		"files_scanned": res.FilesScanned, "errors": res.Errors, "paths": paths, "skipped": res.Skipped,
 	})
 }
 
@@ -230,7 +233,7 @@ func runFix(args []string, stdout, stderr io.Writer) (int, error) {
 	quiet := fs.Bool("quiet", false, "print only the diff, without the summary")
 	var opts scan.Options
 	fs.BoolVar(&opts.IncludeVendor, "include-vendor", false, "also look in vendor/ and node_modules/")
-	fs.BoolVar(&opts.IncludeTests, "include-tests", false, "also look in *_test.go and testdata/")
+	fs.BoolVar(&opts.IncludeTests, "include-tests", false, "also look in test code and fixtures")
 	fs.Usage = func() {
 		fmt.Fprintln(stderr, `Usage: pqc fix [flags] [path...]
 

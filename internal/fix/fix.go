@@ -77,8 +77,8 @@ const maxFileSize = 2 << 20
 // Suggest walks paths and computes fixes without changing anything.
 func Suggest(paths []string, opts scan.Options) (*Result, error) {
 	res := &Result{}
-	err := scan.Walk(paths, opts, func(path, display string) {
-		ff, err := suggestFile(path, display, opts)
+	_, err := scan.Walk(paths, opts, func(path, display string) {
+		ff, err := suggestFile(path, display)
 		if err != nil {
 			res.Errors = append(res.Errors, fmt.Sprintf("%s: %v", display, err))
 			return
@@ -96,11 +96,8 @@ func Suggest(paths []string, opts scan.Options) (*Result, error) {
 	return res, nil
 }
 
-func suggestFile(path, display string, opts scan.Options) (*FileFix, error) {
+func suggestFile(path, display string) (*FileFix, error) {
 	name := filepath.Base(path)
-	if strings.HasSuffix(name, "_test.go") && !opts.IncludeTests {
-		return nil, nil
-	}
 	info, err := os.Stat(path)
 	if err != nil || info.Size() > maxFileSize {
 		return nil, err

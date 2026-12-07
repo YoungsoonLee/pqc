@@ -59,6 +59,12 @@ var (
 	pqcOK  = rule{finding.OK, finding.PQC, "", "Quantum-resistant algorithm in use.", ""}
 )
 
+var (
+	dsaRule  = rule{finding.High, finding.Signature, "DSA", "DSA: already deprecated and not quantum-resistant.", fixSig}
+	eccRule  = rule{finding.Medium, finding.KeyGeneration, "ECC", "crypto/elliptic (elliptic curves) in use: not quantum-resistant.", fixKeyGen}
+	naclRule = rule{finding.High, finding.Encryption, "X25519 (NaCl box)", "NaCl box (X25519-based public-key encryption): HNDL risk.", fixKEX}
+)
+
 func withAlgo(r rule, algo string) rule { r.algo = algo; return r }
 
 var goPackages = map[string]goPackage{
@@ -79,7 +85,8 @@ var goPackages = map[string]goPackage{
 		syms: symRules(edSig, "GenerateKey", "NewKeyFromSeed", "Sign", "Verify", "VerifyWithOptions"),
 	},
 	"crypto/dsa": {
-		def: rule{finding.High, finding.Signature, "DSA", "DSA: already deprecated and not quantum-resistant.", fixSig},
+		def:  dsaRule,
+		syms: symRules(dsaRule, "GenerateKey", "GenerateParameters", "Sign", "Verify"),
 	},
 	"crypto/ecdh": {
 		def: ecdhKX,
@@ -91,13 +98,17 @@ var goPackages = map[string]goPackage{
 		),
 	},
 	"crypto/elliptic": {
-		def: rule{finding.Medium, finding.KeyGeneration, "ECC", "crypto/elliptic (elliptic curves) in use: not quantum-resistant.", fixKeyGen},
+		def:  eccRule,
+		syms: symRules(eccRule, "P224", "P256", "P384", "P521", "GenerateKey", "Marshal", "Unmarshal", "MarshalCompressed", "UnmarshalCompressed"),
 	},
 	"golang.org/x/crypto/curve25519": {
-		def: withAlgo(ecdhKX, "X25519"),
+		def:  withAlgo(ecdhKX, "X25519"),
+		syms: symRules(withAlgo(ecdhKX, "X25519"), "X25519", "ScalarMult", "ScalarBaseMult"),
 	},
 	"golang.org/x/crypto/nacl/box": {
-		def: rule{finding.High, finding.Encryption, "X25519 (NaCl box)", "NaCl box (X25519-based public-key encryption): HNDL risk.", fixKEX},
+		def: naclRule,
+		syms: symRules(naclRule, "Seal", "Open", "SealAnonymous", "OpenAnonymous", "GenerateKey",
+			"Precompute", "SealAfterPrecomputation", "OpenAfterPrecomputation"),
 	},
 	"golang.org/x/crypto/ssh": {
 		def: rule{finding.Medium, finding.SSHConfig, "SSH", "SSH in use: check the key exchange (KEX) and host/user key algorithms.",
@@ -216,7 +227,16 @@ func scanGoFile(path, display string) ([]finding.Finding, error) {
 
 	for p, info := range imported {
 		if !info.used {
-			r := goPackages[p].def
+			pkg := goPackages[p]
+			r := pkg.def
+			// The package has known operations but none is called: the file
+			// only refers to its types (e.g. a type switch over key types).
+			if len(pkg.syms) > 0 && r.sev > finding.Low {
+				r.sev = finding.Low
+				r.msg = r.algo + " types are referenced (e.g. to handle such keys), but no key generation, " +
+					"encryption, signing or key exchange call was found in this file."
+				r.fix = "Usually nothing to change here. Where this code handles key types, make sure post-quantum keys can be added later."
+			}
 			add(info.pos, r, `import "`+p+`"`)
 		}
 	}
