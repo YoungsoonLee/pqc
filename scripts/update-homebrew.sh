@@ -31,7 +31,6 @@ formula="$(cat <<EOF
 class Pqc < Formula
   desc "Post-quantum cryptography migration helper: scan, fix, tls check, proxy"
   homepage "https://github.com/$repo"
-  version "$version"
   license "Apache-2.0"
 
   on_macos do
