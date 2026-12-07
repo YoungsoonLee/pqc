@@ -1,5 +1,5 @@
 name: PQC scan
-description: Find quantum-vulnerable cryptography in code, configs and certificates, and report it to GitHub code scanning.
+description: "Find quantum-vulnerable cryptography in code, configs and certificates, and report it to GitHub code scanning."
 author: YoungsoonLee
 branding:
   icon: shield
@@ -7,24 +7,24 @@ branding:
 
 inputs:
   path:
-    description: Path to scan, relative to the repository root.
+    description: "Path to scan, relative to the repository root."
     default: "."
   fail-on:
-    description: Fail the job if any finding is at or above this severity (high, medium, low). Empty means never fail.
+    description: "Fail the job if any finding is at or above this severity (high, medium, low). Empty means never fail."
     default: ""
   min-severity:
-    description: Only report findings at or above this severity (info, low, medium, high).
+    description: "Only report findings at or above this severity (info, low, medium, high)."
     default: "low"
   upload-sarif:
-    description: Upload results to GitHub code scanning. Needs `permissions: security-events: write`.
+    description: "Upload results to GitHub code scanning. Needs `permissions: security-events: write`."
     default: "true"
   kpqc:
-    description: Add the Korean KpqC algorithms (SMAUG-T, NTRU+, HAETAE, AIMer) to the advice.
+    description: "Add the Korean KpqC algorithms (SMAUG-T, NTRU+, HAETAE, AIMer) to the advice."
     default: "false"
 
 outputs:
   sarif-file:
-    description: Path of the SARIF file that was written.
+    description: "Path of the SARIF file that was written."
     value: ${{ steps.scan.outputs.sarif-file }}
 
 runs:
