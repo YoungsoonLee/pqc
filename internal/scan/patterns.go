@@ -83,11 +83,11 @@ var patterns = []pattern{
 	p(`tlsmlkem\s*=\s*0`, append(codeFiles, configFiles...), rule{finding.High, finding.TLSConfig, "TLS (PQC disabled)", "GODEBUG tlsmlkem=0: the PQC hybrid key exchange in Go TLS is disabled.", fixGODEBUG}),
 
 	// ---- nginx ----
-	pu(`^\s*ssl_ecdh_curve\s+[^;]+;`, `(?i)mlkem`, nginxFiles, rule{finding.High, finding.TLSConfig, "TLS groups", "nginx ssl_ecdh_curve has no PQC hybrid group.", "With OpenSSL 3.5+, put X25519MLKEM768 first, e.g. `ssl_ecdh_curve X25519MLKEM768:X25519:prime256v1;`."}),
+	pu(`^\s*ssl_ecdh_curve\s+[^;]+;`, `(?i)mlkem|\bauto\b`, nginxFiles, rule{finding.High, finding.TLSConfig, "TLS groups", "nginx ssl_ecdh_curve has no PQC hybrid group.", "With OpenSSL 3.5+, put X25519MLKEM768 first, e.g. `ssl_ecdh_curve X25519MLKEM768:X25519:prime256v1;`."}),
 	pu(`^\s*ssl_protocols\s+[^;]+;`, `TLSv1\.3`, nginxFiles, rule{finding.High, finding.TLSConfig, "TLS version", "nginx ssl_protocols lacks TLSv1.3, so PQC key exchange cannot be used.", fixTLSVer}),
 
 	// ---- OpenSSH ----
-	pu(`^\s*KexAlgorithms\s+\S+`, `(?i)mlkem|sntrup`, sshdFiles, rule{finding.High, finding.SSHConfig, "SSH KEX", "SSH KexAlgorithms has no PQC hybrid KEX (HNDL risk).", "With OpenSSH 9.9+, put a PQC KEX first, e.g. `KexAlgorithms mlkem768x25519-sha256,sntrup761x25519-sha512,curve25519-sha256`."}),
+	pu(`^\s*KexAlgorithms\s+[^+\-^\s]\S*`, `(?i)mlkem|sntrup`, sshdFiles, rule{finding.High, finding.SSHConfig, "SSH KEX", "SSH KexAlgorithms has no PQC hybrid KEX (HNDL risk).", "With OpenSSH 9.9+, put a PQC KEX first, e.g. `KexAlgorithms mlkem768x25519-sha256,sntrup761x25519-sha512,curve25519-sha256`."}),
 }
 
 // matchesFile reports whether a pattern applies to the given file.

@@ -1,6 +1,7 @@
 // Command pqc helps teams migrate to post-quantum cryptography:
 //
 //	pqc scan  [path...]        find quantum-vulnerable crypto in code, configs and certificates
+//	pqc fix   [path...]        propose (or apply) safe configuration fixes as a diff
 //	pqc tls   host[:port]...   check whether TLS servers use a PQC hybrid key exchange
 //	pqc proxy                  put a PQC TLS front in front of an existing server
 package main
@@ -20,6 +21,7 @@ import (
 	"time"
 
 	"github.com/YoungsoonLee/pqc/internal/finding"
+	"github.com/YoungsoonLee/pqc/internal/fix"
 	"github.com/YoungsoonLee/pqc/internal/probe"
 	"github.com/YoungsoonLee/pqc/internal/proxy"
 	"github.com/YoungsoonLee/pqc/internal/report"
@@ -44,6 +46,7 @@ const usage = `pqc - post-quantum cryptography (PQC) migration helper
 
 Usage:
   pqc scan  [path...]         find quantum-vulnerable crypto in code, configs and certificates (default: .)
+  pqc fix   [path...]         show safe automatic fixes as a diff; --write applies them
   pqc tls   host[:port]...    check whether TLS servers use a PQC hybrid key exchange
   pqc proxy [flags]           run a PQC TLS proxy in front of an existing server (no code changes)
   pqc version
@@ -53,6 +56,7 @@ Run "pqc <command> -h" for the flags of each command.
 Examples:
   pqc scan .
   pqc scan --format json --fail-on high ./src     # fail CI when HIGH findings exist
+  pqc fix . > pqc.patch && git apply pqc.patch      # review, then apply
   pqc tls example.com github.com:443
   pqc proxy --listen :8443 --backend 127.0.0.1:8080 --cert cert.pem --key key.pem
 `
@@ -77,6 +81,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 	var err error
 	code := exitOK
 	switch cmd {
+	case "fix":
+		code, err = runFix(rest, stdout, stderr)
 	case "scan":
 		code, err = runScan(rest, stdout, stderr)
 	case "tls", "probe":
@@ -197,6 +203,120 @@ Flags:`)
 	return out.render(stdout, "PQC migration report", res.Findings, extra, map[string]any{
 		"files_scanned": res.FilesScanned, "errors": res.Errors, "paths": paths,
 	})
+}
+
+func runFix(args []string, stdout, stderr io.Writer) (int, error) {
+	fs := flag.NewFlagSet("pqc fix", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	write := fs.Bool("write", false, "apply the changes to the files instead of printing a diff")
+	check := fs.Bool("check", false, "exit with code 1 if any automatic fix is available (for CI)")
+	quiet := fs.Bool("quiet", false, "print only the diff, without the summary")
+	var opts scan.Options
+	fs.BoolVar(&opts.IncludeVendor, "include-vendor", false, "also look in vendor/ and node_modules/")
+	fs.BoolVar(&opts.IncludeTests, "include-tests", false, "also look in *_test.go and testdata/")
+	fs.Usage = func() {
+		fmt.Fprintln(stderr, `Usage: pqc fix [flags] [path...]
+
+Proposes mechanical changes that turn on post-quantum key exchange:
+  - Go: put tls.X25519MLKEM768 first in tls.Config.CurvePreferences, raise MaxVersion to TLS 1.3
+  - tlsmlkem=0 -> tlsmlkem=1 (go.mod godebug, //go:debug, GODEBUG in Dockerfiles, env, YAML)
+  - nginx: ssl_ecdh_curve, ssl_protocols
+  - OpenSSH: KexAlgorithms
+
+By default nothing is changed: the unified diff goes to stdout and a summary to stderr,
+so "pqc fix > pqc.patch" gives a patch for "git apply". Use --write to change the files.
+Changes that need a design decision (e.g. replacing RSA encryption) are listed, not made.
+
+Flags:`)
+		fs.PrintDefaults()
+	}
+	paths, err := parseInterspersed(fs, args)
+	if err != nil {
+		return exitError, err
+	}
+	if len(paths) == 0 {
+		paths = []string{"."}
+	}
+	res, err := fix.Suggest(paths, opts)
+	if err != nil {
+		return exitError, err
+	}
+	// Scan before writing so we can tell which findings remain manual.
+	sr, err := scan.Paths(paths, opts)
+	if err != nil {
+		return exitError, err
+	}
+
+	var writeErrs []string
+	if *write {
+		for _, f := range res.Files {
+			if err := f.Write(); err != nil {
+				writeErrs = append(writeErrs, err.Error())
+			}
+		}
+	} else {
+		for _, f := range res.Files {
+			fmt.Fprint(stdout, f.Diff())
+		}
+	}
+
+	if !*quiet {
+		w := stderr
+		fmt.Fprintln(w, strings.Repeat("─", 60))
+		if res.Count() == 0 {
+			fmt.Fprintln(w, "No automatic fixes needed.")
+		} else {
+			verb := "Proposed"
+			if *write {
+				verb = "Applied"
+			}
+			fmt.Fprintf(w, "%s %d automatic fixes in %d files:\n", verb, res.Count(), len(res.Files))
+			var cautions []string
+			seen := map[string]bool{}
+			for _, f := range res.Files {
+				for _, e := range f.Edits {
+					fmt.Fprintf(w, "  %s:%d  %s\n", f.Display, e.Line, e.Message)
+					if e.Caution != "" && !seen[e.Caution] {
+						seen[e.Caution] = true
+						cautions = append(cautions, e.Caution)
+					}
+				}
+			}
+			if len(cautions) > 0 {
+				fmt.Fprintln(w, "\nCheck before deploying:")
+				for _, c := range cautions {
+					fmt.Fprintln(w, "  ! "+c)
+				}
+			}
+		}
+
+		var manual []finding.Finding
+		for _, f := range sr.Findings {
+			if f.Severity >= finding.Medium && !res.Covers(f.File, f.Line) {
+				manual = append(manual, f)
+			}
+		}
+		if len(manual) > 0 {
+			fmt.Fprintf(w, "\n%d findings need code or design changes (run \"pqc scan\" for advice):\n", len(manual))
+			for _, f := range manual {
+				fmt.Fprintf(w, "  %-6s %-20s %s\n", strings.ToUpper(f.Severity.String()), f.Algorithm, f.Location())
+			}
+		}
+		for _, e := range append(res.Errors, writeErrs...) {
+			fmt.Fprintln(w, "error:", e)
+		}
+		if !*write && res.Count() > 0 {
+			fmt.Fprintln(w, "\nReview the diff, then run \"pqc fix --write\" (or: pqc fix > pqc.patch && git apply pqc.patch).")
+		}
+	}
+
+	if len(writeErrs) > 0 {
+		return exitError, nil
+	}
+	if *check && res.Count() > 0 {
+		return exitFindings, nil
+	}
+	return exitOK, nil
 }
 
 func runTLS(args []string, stdout, stderr io.Writer) (int, error) {

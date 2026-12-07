@@ -9,6 +9,7 @@
 | 명령 | 하는 일 | 필요한 것 |
 |---|---|---|
 | `pqc scan` | 코드·설정·인증서에서 양자취약 암호를 찾고 조치 방법을 알려줌 | 명령어 한 줄 |
+| `pqc fix` | PQC를 꺼 두는 TLS/SSH 설정을 검토 가능한 diff로 수정 | 명령어 한 줄 |
 | `pqc tls` | TLS 서버가 PQC 하이브리드 키교환을 쓰는지 점검 | 호스트 이름 |
 | `pqc proxy` | 기존 서버 앞에 두면 외부 통신이 PQC로 보호됨 (**코드 수정 없음**) | 인증서 |
 | Go 라이브러리 | 새 코드용 `hybrid`(암호화/서명), `pqctls`(TLS 한 줄 적용) | `go get` |
@@ -105,7 +106,40 @@ pqc proxy ... --pqc-only
 - TCP 수준 프록시라 HTTP뿐 아니라 TLS 위의 모든 프로토콜에 쓸 수 있습니다. 대신 HTTP 헤더(`X-Forwarded-For` 등)는 추가하지 않습니다.
 - 인증서는 여전히 RSA/ECDSA입니다. 공인 CA와 브라우저가 아직 ML-DSA 인증서를 지원하지 않기 때문입니다. HNDL 위험은 키교환에서 오므로, 지금 막아야 할 위험은 이 프록시로 해소됩니다.
 
-## 4. 코드에 넣기: Go 라이브러리
+## 4. 수정: `pqc fix`
+
+설정만 바꾸면 PQC가 켜지는 곳을 자동으로 고칩니다. 기본적으로는 **아무것도 바꾸지 않고** 검토용 diff만 출력합니다.
+
+```sh
+pqc fix .                               # diff(stdout)와 요약(stderr) 출력
+pqc fix . > pqc.patch && git apply pqc.patch
+pqc fix --write .                       # 파일에 바로 적용
+pqc fix --check .                       # CI: 고칠 것이 있으면 종료코드 1
+```
+
+```diff
+--- a/server/tls.go
++++ b/server/tls.go
+@@ -25,7 +25,7 @@
+-		CurvePreferences: []tls.CurveID{tls.X25519, tls.CurveP256},
+-		MaxVersion:       tls.VersionTLS12,
++		CurvePreferences: []tls.CurveID{tls.X25519MLKEM768, tls.X25519, tls.CurveP256},
++		MaxVersion:       tls.VersionTLS13,
+```
+
+| 대상 | 변경 내용 |
+|---|---|
+| Go `tls.Config` | `CurvePreferences` 맨 앞에 `tls.X25519MLKEM768` 추가, TLS 1.3 미만 `MaxVersion`을 TLS 1.3으로 |
+| 모든 곳의 `tlsmlkem=0` (go.mod, `//go:debug`, Dockerfile, env, YAML) | → `tlsmlkem=1` |
+| nginx | `ssl_ecdh_curve` 맨 앞에 `X25519MLKEM768`, `ssl_protocols`에 `TLSv1.3` 추가 |
+| OpenSSH | `KexAlgorithms` 맨 앞에 `mlkem768x25519-sha256,sntrup761x25519-sha512` 추가 |
+
+- Go 파일은 수정 후 다시 파싱해서, 코드가 깨지는 수정은 버립니다. 결과는 `gofmt` 형식을 유지합니다.
+- 적용 전 확인할 조건을 diff와 함께 알려줍니다 (예: nginx는 OpenSSL 3.5+, sshd는 OpenSSH 9.9+ 필요. 재시작 전 `nginx -t` / `sshd -t` 실행).
+- `--write`는 분석 이후 내용이 바뀐 파일은 덮어쓰지 않고, 파일 권한을 유지합니다.
+- RSA 암호화를 ML-KEM으로 바꾸는 것처럼 설계 판단이 필요한 부분은 **목록으로만 알려주고 바꾸지 않습니다**. 이런 부분은 `hybrid` 라이브러리를 쓰세요.
+
+## 5. 코드에 넣기: Go 라이브러리
 
 새로 작성하는 코드에서는 알고리즘을 고민할 필요 없이 두 개의 작은 패키지로 양자내성 암호를 쓸 수 있습니다.
 
@@ -170,7 +204,7 @@ vk, _ = hybrid.ParseVerifyingKey(pemBytes)
 1. ✅ 진단 (`scan`, `tls`)
 2. ✅ PQC TLS 프록시 (`proxy`)
 3. ✅ 하이브리드 PQC 라이브러리 (`hybrid`, `pqctls`)
-4. ⬜ 자동 수정 제안 (Go 코드·nginx·sshd 설정 diff 생성)
+4. ✅ 자동 수정 (`fix`: Go TLS 설정, GODEBUG, nginx, sshd)
 5. ⬜ SARIF 출력 (GitHub Code Scanning 연동), KpqC 알고리즘 안내
 
 ## 라이선스

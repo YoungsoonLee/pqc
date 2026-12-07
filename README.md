@@ -9,6 +9,7 @@ A large enough quantum computer will break RSA and elliptic-curve cryptography (
 | Command | What it does | What you need |
 |---|---|---|
 | `pqc scan` | Finds quantum-vulnerable crypto in code, configs and certificates, and tells you how to fix it | One command |
+| `pqc fix` | Fixes TLS/SSH settings that disable PQC, as a reviewable diff | One command |
 | `pqc tls` | Checks whether TLS servers use a PQC hybrid key exchange | A host name |
 | `pqc proxy` | Put it in front of an existing server and external traffic is PQC-protected (**no code changes**) | A certificate |
 | Go library | `hybrid` (encrypt/sign) and `pqctls` (one-line TLS upgrade) for new code | `go get` |
@@ -103,7 +104,40 @@ pqc proxy ... --pqc-only
 - It is a TCP-level proxy, so it works for any protocol over TLS, not only HTTP. It does not add HTTP headers such as `X-Forwarded-For`.
 - The certificate is still RSA/ECDSA, because public CAs and browsers do not support ML-DSA certificates yet. The HNDL risk comes from key exchange, which the proxy fixes today.
 
-## 4. Build it in: Go library
+## 4. Fix: `pqc fix`
+
+Turns on PQC where it only takes a configuration change. By default it **changes nothing** and prints a unified diff for review.
+
+```sh
+pqc fix .                               # show the diff (stdout) and a summary (stderr)
+pqc fix . > pqc.patch && git apply pqc.patch
+pqc fix --write .                       # apply directly
+pqc fix --check .                       # CI: exit 1 if a fix is available
+```
+
+```diff
+--- a/server/tls.go
++++ b/server/tls.go
+@@ -25,7 +25,7 @@
+-		CurvePreferences: []tls.CurveID{tls.X25519, tls.CurveP256},
+-		MaxVersion:       tls.VersionTLS12,
++		CurvePreferences: []tls.CurveID{tls.X25519MLKEM768, tls.X25519, tls.CurveP256},
++		MaxVersion:       tls.VersionTLS13,
+```
+
+| Where | Change |
+|---|---|
+| Go `tls.Config` | Put `tls.X25519MLKEM768` first in `CurvePreferences`; raise `MaxVersion` below TLS 1.3 to TLS 1.3 |
+| `tlsmlkem=0` anywhere (go.mod, `//go:debug`, Dockerfile, env, YAML) | → `tlsmlkem=1` |
+| nginx | `ssl_ecdh_curve`: add `X25519MLKEM768` first; `ssl_protocols`: add `TLSv1.3` |
+| OpenSSH | `KexAlgorithms`: add `mlkem768x25519-sha256,sntrup761x25519-sha512` first |
+
+- Go files are re-parsed after editing; a fix that would break the code is dropped. Output stays `gofmt`-clean.
+- Prerequisites are printed with the diff (e.g. nginx needs OpenSSL 3.5+, sshd needs OpenSSH 9.9+; run `nginx -t` / `sshd -t` before reloading).
+- `--write` refuses to overwrite a file that changed after it was analyzed, and keeps file permissions.
+- Anything that needs a design decision, such as replacing RSA encryption with ML-KEM, is **listed, not changed**. Use the `hybrid` library for those.
+
+## 5. Build it in: Go library
 
 For new code, two small packages give you quantum-resistant crypto without having to choose algorithms.
 
@@ -168,7 +202,7 @@ vk, _ = hybrid.ParseVerifyingKey(pemBytes)
 1. ✅ Discovery (`scan`, `tls`)
 2. ✅ PQC TLS proxy (`proxy`)
 3. ✅ Hybrid PQC library (`hybrid`, `pqctls`)
-4. ⬜ Suggested fixes (diffs for Go code, nginx and sshd configs)
+4. ✅ Automatic fixes (`fix`: Go TLS config, GODEBUG, nginx, sshd)
 5. ⬜ SARIF output (GitHub code scanning), guidance on Korean KpqC algorithms
 
 ## License

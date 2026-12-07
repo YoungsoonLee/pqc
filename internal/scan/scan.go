@@ -41,18 +41,36 @@ func Paths(paths []string, opts Options) (*Result, error) {
 		opts.MaxFileSize = 2 << 20
 	}
 	res := &Result{}
+	err := Walk(paths, opts, func(path, display string) {
+		scanFile(path, display, opts, res)
+	}, func(path string, err error) {
+		res.Errors = append(res.Errors, fmt.Sprintf("%s: %v", path, err))
+	})
+	if err != nil {
+		return nil, err
+	}
+	finding.Sort(res.Findings)
+	return res, nil
+}
+
+// Walk calls fn for every regular file under paths, skipping VCS, build and
+// hidden directories (and vendor/testdata unless opts says otherwise).
+// display is the path shown to users. onErr receives unreadable entries.
+func Walk(paths []string, opts Options, fn func(path, display string), onErr func(path string, err error)) error {
 	for _, root := range paths {
 		info, err := os.Stat(root)
 		if err != nil {
-			return nil, err
+			return err
 		}
 		if !info.IsDir() {
-			scanFile(root, root, opts, res)
+			fn(root, filepath.ToSlash(root))
 			continue
 		}
 		err = filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
 			if err != nil {
-				res.Errors = append(res.Errors, fmt.Sprintf("%s: %v", path, err))
+				if onErr != nil {
+					onErr(path, err)
+				}
 				return nil
 			}
 			name := d.Name()
@@ -81,15 +99,14 @@ func Paths(paths []string, opts Options) (*Result, error) {
 					display = filepath.ToSlash(rel)
 				}
 			}
-			scanFile(path, display, opts, res)
+			fn(path, display)
 			return nil
 		})
 		if err != nil {
-			return nil, err
+			return err
 		}
 	}
-	finding.Sort(res.Findings)
-	return res, nil
+	return nil
 }
 
 func scanFile(path, display string, opts Options, res *Result) {
